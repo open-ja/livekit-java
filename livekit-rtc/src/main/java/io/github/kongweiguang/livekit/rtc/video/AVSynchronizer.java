@@ -111,8 +111,6 @@ public final class AVSynchronizer implements AutoCloseable {
     private long generation;
     private long pacingEpoch;
     private boolean processing;
-    private long processingGeneration;
-    private long processingPacingEpoch;
     private boolean pacingInitialized;
     private long nextFrameTimeNanos;
     private volatile boolean closed;
@@ -233,19 +231,22 @@ public final class AVSynchronizer implements AutoCloseable {
      * <p>Video state is cleared and {@code generation} is bumped before
      * calling {@link AudioSource#clearQueue()} so concurrent producers and the
      * pacing worker cannot slip stale frames through while audio is clearing.
-     * Snapshotted drain waiters are completed off-lock in {@code finally} so
-     * {@link #waitForPlayout()} observes the cleared audio state and still
-     * releases if the native audio clear throws.
+     * Drain waiters are completed here only when the worker is idle
+     * ({@code !processing}); when a frame is currently in flight, the worker's
+     * {@code finally} block completes drain waiters once its pacing wait wakes
+     * or its off-lock {@link VideoSource#captureFrame} call returns.
      */
     public void clearQueue() {
-        List<CompletableFuture<Void>> waiters;
+        List<CompletableFuture<Void>> waiters = List.of();
         lock.lock();
         try {
             generation++;
             videoQueue.clear();
             pacingChanged.signalAll();
             notFull.signalAll();
-            waiters = takeDrainWaitersLocked();
+            if (!processing) {
+                waiters = takeDrainWaitersLocked();
+            }
         } finally {
             lock.unlock();
         }
@@ -279,7 +280,6 @@ public final class AVSynchronizer implements AutoCloseable {
      * rather than corrupting the fresh schedule.
      */
     public void reset() {
-        List<CompletableFuture<Void>> waiters = List.of();
         lock.lock();
         try {
             pacingEpoch++;
@@ -287,13 +287,9 @@ public final class AVSynchronizer implements AutoCloseable {
             nextFrameTimeNanos = 0L;
             sendTimestamps.clear();
             pacingChanged.signalAll();
-            if (videoQueue.isEmpty()) {
-                waiters = takeDrainWaitersLocked();
-            }
         } finally {
             lock.unlock();
         }
-        completeDrainWaitersAsync(waiters);
     }
 
     /** Average capture FPS over the recent pacing window, or 0 with fewer than 2 samples. */
@@ -315,28 +311,37 @@ public final class AVSynchronizer implements AutoCloseable {
         }
     }
 
-    /** Idempotently stops the pacing worker and wakes pending playout waiters. */
+    /**
+     * Idempotently stops the pacing worker and wakes pending playout waiters.
+     *
+     * <p>Concurrent callers still join the worker thread so a second
+     * {@code close()} cannot return while an in-flight
+     * {@link VideoSource#captureFrame} is still executing.
+     */
     @Override
     public void close() {
         List<CompletableFuture<Void>> waiters = List.of();
+        boolean shouldStop;
         lock.lock();
         try {
-            if (closed) {
-                return;
+            shouldStop = !closed;
+            if (shouldStop) {
+                closed = true;
+                generation++;
+                pacingEpoch++;
+                videoQueue.clear();
+                waiters = takeDrainWaitersLocked();
+                pacingChanged.signalAll();
+                notEmpty.signalAll();
+                notFull.signalAll();
             }
-            closed = true;
-            generation++;
-            pacingEpoch++;
-            videoQueue.clear();
-            waiters = takeDrainWaitersLocked();
-            pacingChanged.signalAll();
-            notEmpty.signalAll();
-            notFull.signalAll();
         } finally {
             lock.unlock();
         }
-        completeDrainWaitersAsync(waiters);
-        worker.interrupt();
+        if (shouldStop) {
+            completeDrainWaitersAsync(waiters);
+            worker.interrupt();
+        }
         if (worker != Thread.currentThread()) {
             try {
                 worker.join(5_000L);
@@ -376,8 +381,6 @@ public final class AVSynchronizer implements AutoCloseable {
                 itemGeneration = generation;
                 itemPacingEpoch = pacingEpoch;
                 processing = true;
-                processingGeneration = itemGeneration;
-                processingPacingEpoch = itemPacingEpoch;
             } finally {
                 lock.unlock();
             }
@@ -417,9 +420,11 @@ public final class AVSynchronizer implements AutoCloseable {
     }
 
     /**
-     * Computes the next capture deadline and awaits it under {@link #lock} so
-     * {@link #clearQueue()}, {@link #reset()}, and {@link #close()} can wake
-     * the wait via {@link #pacingChanged} without interrupting the worker.
+     * Computes the next capture deadline (mirroring Python
+     * {@code _FPSController.wait_next_process}) and awaits it under
+     * {@link #lock} so {@link #clearQueue()}, {@link #reset()}, and
+     * {@link #close()} can wake the wait via {@link #pacingChanged} without
+     * interrupting the worker.
      *
      * @return {@code true} if the frame was invalidated before capture
      */
@@ -431,40 +436,28 @@ public final class AVSynchronizer implements AutoCloseable {
             if (isInvalidatedLocked(itemGeneration, itemPacingEpoch)) {
                 return true;
             }
-            long target = computeNextDeadlineLocked(current);
-            if (target != Long.MIN_VALUE) {
+            if (!pacingInitialized) {
+                nextFrameTimeNanos = current;
+                pacingInitialized = true;
+            }
+            long sleepTime = nextFrameTimeNanos - current;
+            if (sleepTime > 0L) {
                 pacer.awaitUntilLocked(
-                        target,
+                        nextFrameTimeNanos,
                         lock,
                         pacingChanged,
                         () -> isInvalidatedLocked(itemGeneration, itemPacingEpoch));
+            } else if (sleepTime == Long.MIN_VALUE || -sleepTime > maxDelayToleranceNanos) {
+                double behindMs = sleepTime == Long.MIN_VALUE
+                        ? Long.MAX_VALUE / 1_000_000.0
+                        : -sleepTime / 1_000_000.0;
+                LOGGER.warn("AVSynchronizer video capture behind schedule by {} ms", behindMs);
+                nextFrameTimeNanos = current;
             }
             return isInvalidatedLocked(itemGeneration, itemPacingEpoch);
         } finally {
             lock.unlock();
         }
-    }
-
-    /**
-     * Mirrors Python {@code _FPSController.wait_next_process}: returns the
-     * deadline to await, or {@link Long#MIN_VALUE} when the frame can be
-     * captured immediately (resetting the schedule after a long stall).
-     */
-    private long computeNextDeadlineLocked(long current) {
-        if (!pacingInitialized) {
-            nextFrameTimeNanos = current;
-            pacingInitialized = true;
-        }
-        long sleepTime = nextFrameTimeNanos - current;
-        if (sleepTime > 0L) {
-            return nextFrameTimeNanos;
-        }
-        if (-sleepTime > maxDelayToleranceNanos) {
-            LOGGER.warn("AVSynchronizer video capture behind schedule by {} ms",
-                    -sleepTime / 1_000_000.0);
-            nextFrameTimeNanos = current;
-        }
-        return Long.MIN_VALUE;
     }
 
     /**
@@ -500,16 +493,10 @@ public final class AVSynchronizer implements AutoCloseable {
                 || expectedPacingEpoch != pacingEpoch;
     }
 
-    private boolean hasActiveWorkLocked() {
-        return processing
-                && processingGeneration == generation
-                && processingPacingEpoch == pacingEpoch;
-    }
-
     private CompletableFuture<Void> videoDrainedFuture() {
         lock.lock();
         try {
-            if (closed || (videoQueue.isEmpty() && !hasActiveWorkLocked())) {
+            if (closed || (videoQueue.isEmpty() && !processing)) {
                 return CompletableFuture.completedFuture(null);
             }
             CompletableFuture<Void> waiter = new CompletableFuture<>();

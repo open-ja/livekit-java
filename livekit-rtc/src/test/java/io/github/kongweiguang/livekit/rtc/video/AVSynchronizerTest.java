@@ -355,8 +355,17 @@ class AVSynchronizerTest {
             assertThat(captureEntered.await(5, TimeUnit.SECONDS)).isTrue();
 
             // Reset while frame 2 is executing off-lock inside videoSource.captureFrame().
+            CompletableFuture<Void> playoutBeforeReset = sync.waitForPlayout();
             sync.reset();
+            CompletableFuture<Void> playoutAfterReset = sync.waitForPlayout();
+            // Both playout waiters must remain pending while captureFrame() is still running.
+            assertThat(playoutBeforeReset.isDone()).isFalse();
+            assertThat(playoutAfterReset.isDone()).isFalse();
+
             captureRelease.countDown();
+            assertThat(playoutBeforeReset.get(2, TimeUnit.SECONDS)).isNull();
+            assertThat(playoutAfterReset.get(2, TimeUnit.SECONDS)).isNull();
+            assertThat(sync.actualFps()).isZero();
 
             // Advance virtual clock to 1.15s (< stale 1.2s deadline if afterProcess leaked).
             pacer.now.set(pacer.initialNanos + 150_000_000L);
@@ -410,8 +419,17 @@ class AVSynchronizerTest {
             assertThat(captureEntered.await(5, TimeUnit.SECONDS)).isTrue();
 
             // Clear while frame 1 is executing off-lock inside videoSource.captureFrame().
+            CompletableFuture<Void> playoutBeforeClear = sync.waitForPlayout();
             sync.clearQueue();
+            CompletableFuture<Void> playoutAfterClear = sync.waitForPlayout();
+            // Both playout waiters must remain pending until captureFrame() returns.
+            assertThat(playoutBeforeClear.isDone()).isFalse();
+            assertThat(playoutAfterClear.isDone()).isFalse();
+
             captureRelease.countDown();
+            assertThat(playoutBeforeClear.get(2, TimeUnit.SECONDS)).isNull();
+            assertThat(playoutAfterClear.get(2, TimeUnit.SECONDS)).isNull();
+            assertThat(sync.actualFps()).isZero();
 
             sync.captureVideo(videoFrame(2), 200L);
             awaitCondition("frame 2 captured after frame 1 unwound",
@@ -434,6 +452,68 @@ class AVSynchronizerTest {
         } finally {
             captureRelease.countDown();
             fake.requestHook = null;
+        }
+    }
+
+    @Test
+    void concurrentSecondCloseWaitsForInFlightCaptureFrameToFinish() throws Exception {
+        ControllablePacer pacer = new ControllablePacer();
+        sync = new AVSynchronizer(
+                audioSource, videoSource, 10.0, 100.0, 300.0, pacer);
+
+        CountDownLatch captureEntered = new CountDownLatch(1);
+        CountDownLatch captureRelease = new CountDownLatch(1);
+        fake.requestHook = request -> {
+            if (request.getMessageCase() == FfiRequest.MessageCase.CAPTURE_VIDEO_FRAME) {
+                captureEntered.countDown();
+                try {
+                    captureRelease.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    // Keep holding until release so close()'s interrupt does not exit early.
+                    try {
+                        captureRelease.await(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                    }
+                    Thread.currentThread().interrupt();
+                }
+            }
+        };
+
+        CountDownLatch firstCloseDone = new CountDownLatch(1);
+        CountDownLatch secondCloseDone = new CountDownLatch(1);
+        Thread firstCloser = new Thread(() -> {
+            sync.close();
+            firstCloseDone.countDown();
+        }, "test-first-close");
+        Thread secondCloser = new Thread(() -> {
+            sync.close();
+            secondCloseDone.countDown();
+        }, "test-second-close");
+        firstCloser.setDaemon(true);
+        secondCloser.setDaemon(true);
+        try {
+            sync.captureVideo(videoFrame(1), 100L);
+            assertThat(captureEntered.await(5, TimeUnit.SECONDS)).isTrue();
+
+            firstCloser.start();
+            awaitCondition("first close waiting on worker join",
+                    () -> firstCloser.getState() == Thread.State.TIMED_WAITING);
+
+            secondCloser.start();
+            awaitCondition("second close waiting on worker join",
+                    () -> secondCloser.getState() == Thread.State.TIMED_WAITING);
+            assertThat(firstCloseDone.getCount()).isEqualTo(1L);
+            assertThat(secondCloseDone.getCount()).isEqualTo(1L);
+
+            captureRelease.countDown();
+            assertThat(firstCloseDone.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(secondCloseDone.await(5, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            captureRelease.countDown();
+            fake.requestHook = null;
+            firstCloser.join(2_000L);
+            secondCloser.join(2_000L);
         }
     }
 
