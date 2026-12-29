@@ -162,9 +162,6 @@ public final class AudioFrame {
             totalSamplesLong += frame.samples.length;
             checkSampleCount(totalSamplesLong);
         }
-        if (totalSamplesLong / expectedChannels > Integer.MAX_VALUE) {
-            throw new IllegalArgumentException("Combined audio frame is too large");
-        }
         short[] combined = new short[(int) totalSamplesLong];
         int offset = 0;
         for (AudioFrame frame : frames) {
@@ -233,14 +230,13 @@ public final class AudioFrame {
      * Encodes this frame as a canonical 44-byte-header RIFF/WAVE PCM16 file.
      */
     public byte[] toWavBytes() {
-        byte[] pcm = pcmBytes();
-        long dataSizeLong = pcm.length;
-        long riffSizeLong = 36L + dataSizeLong;
+        long dataSizeLong = (long) samples.length * 2L;
         if (dataSizeLong > Integer.MAX_VALUE - 44) {
             throw new IllegalArgumentException("Audio data is too large for WAV: " + dataSizeLong);
         }
+        byte[] pcm = pcmBytes();
         int dataSize = pcm.length;
-        int riffSize = (int) riffSizeLong;
+        int riffSize = 36 + dataSize;
         byte[] wav = new byte[44 + dataSize];
         writeAscii(wav, 0, "RIFF");
         writeIntLe(wav, 4, riffSize);

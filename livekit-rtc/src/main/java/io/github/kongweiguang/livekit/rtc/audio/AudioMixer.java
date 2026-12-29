@@ -35,10 +35,12 @@ public final class AudioMixer implements AutoCloseable, Iterable<AudioFrame> {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(AudioMixer.class);
     private static final int MAX_STALLED_ROUNDS = 10;
+    private static final int MAX_CHUNK_SAMPLES = Integer.MAX_VALUE / 2;
 
     private final int sampleRate;
     private final int numChannels;
     private final int chunkSize;
+    private final int chunkSamples;
     private final int streamTimeoutMs;
     private final int capacity;
 
@@ -80,6 +82,14 @@ public final class AudioMixer implements AutoCloseable, Iterable<AudioFrame> {
         this.sampleRate = sampleRate;
         this.numChannels = numChannels;
         this.chunkSize = blocksize > 0 ? blocksize : Math.max(1, sampleRate / 10);
+        long totalChunkSamples = (long) this.chunkSize * numChannels;
+        if (totalChunkSamples > MAX_CHUNK_SAMPLES) {
+            throw new IllegalArgumentException(
+                    "Mixer block size is too large: " + totalChunkSamples
+                            + " samples exceeds PCM16 frame capacity ("
+                            + MAX_CHUNK_SAMPLES + " samples)");
+        }
+        this.chunkSamples = (int) totalChunkSamples;
         this.streamTimeoutMs = streamTimeoutMs;
         this.capacity = capacity;
     }
@@ -236,7 +246,6 @@ public final class AudioMixer implements AutoCloseable, Iterable<AudioFrame> {
      * {@link #endInput()}.
      */
     private RoundResult mixRound(List<StreamState> snapshot) {
-        int chunkSamples = chunkSize * numChannels;
         long timeoutNanos = Duration.ofMillis(streamTimeoutMs).toNanos();
         int count = snapshot.size();
         boolean[] hadData = new boolean[count];
@@ -266,11 +275,15 @@ public final class AudioMixer implements AutoCloseable, Iterable<AudioFrame> {
                     break;
                 }
                 if (result.frame != null) {
-                    appendFrame(state, result.frame);
-                    hadData[i] = true;
-                    receivedFrame[i] = true;
-                    state.stalledRounds = 0;
-                    continue;
+                    if (appendFrame(state, result.frame)) {
+                        hadData[i] = true;
+                        receivedFrame[i] = true;
+                        state.stalledRounds = 0;
+                        continue;
+                    }
+                    // Yield to Pass 2 so a source emitting only zero-sample
+                    // frames cannot spin unboundedly without a deadline.
+                    break;
                 }
                 if (result.exhausted) {
                     state.exhausted = true;
@@ -308,10 +321,11 @@ public final class AudioMixer implements AutoCloseable, Iterable<AudioFrame> {
                     break;
                 }
                 if (result.frame != null) {
-                    appendFrame(state, result.frame);
-                    hadData[i] = true;
-                    receivedFrame[i] = true;
-                    state.stalledRounds = 0;
+                    if (appendFrame(state, result.frame)) {
+                        hadData[i] = true;
+                        receivedFrame[i] = true;
+                        state.stalledRounds = 0;
+                    }
                     continue;
                 }
                 if (result.exhausted) {
@@ -439,7 +453,15 @@ public final class AudioMixer implements AutoCloseable, Iterable<AudioFrame> {
         state.pendingLen = 0;
     }
 
-    private void appendFrame(StreamState state, AudioFrame frame) {
+    /**
+     * Validates frame geometry and appends non-empty PCM16 samples to the
+     * stream's pending buffer using overflow-safe capacity growth.
+     *
+     * @return {@code true} if at least one sample was appended; {@code false}
+     *         for zero-sample frames so callers neither emit phantom silence
+     *         blocks nor reset stall eviction tracking
+     */
+    private boolean appendFrame(StreamState state, AudioFrame frame) {
         if (frame.sampleRate() != sampleRate) {
             throw new IllegalArgumentException(
                     "Input frame sample rate " + frame.sampleRate()
@@ -452,16 +474,25 @@ public final class AudioMixer implements AutoCloseable, Iterable<AudioFrame> {
         }
         short[] data = frame.pcm16();
         if (data.length == 0) {
-            return;
+            return false;
         }
-        int needed = state.pendingLen + data.length;
+        long neededLong = (long) state.pendingLen + data.length;
+        if (neededLong > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException(
+                    "Pending audio buffer exceeds maximum capacity: " + neededLong);
+        }
+        int needed = (int) neededLong;
         if (needed > state.pending.length) {
-            short[] grown = new short[Math.max(needed, Math.max(64, state.pending.length * 2))];
+            long doubled = (long) state.pending.length * 2L;
+            int newCapacity = (int) Math.min(
+                    Integer.MAX_VALUE, Math.max(neededLong, Math.max(64L, doubled)));
+            short[] grown = new short[newCapacity];
             System.arraycopy(state.pending, 0, grown, 0, state.pendingLen);
             state.pending = grown;
         }
         System.arraycopy(data, 0, state.pending, state.pendingLen, data.length);
         state.pendingLen = needed;
+        return true;
     }
 
     @Override

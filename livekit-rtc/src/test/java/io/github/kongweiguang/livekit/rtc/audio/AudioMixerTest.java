@@ -501,6 +501,100 @@ class AudioMixerTest {
         }
     }
 
+    @Test
+    void constructorRejectsBlockSizeExceedingPcm16SampleCapacity() {
+        assertThatThrownBy(() -> new AudioMixer(48_000, 1, Integer.MAX_VALUE / 2 + 1, 20, 100))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("too large");
+        assertThatThrownBy(() -> new AudioMixer(
+                48_000, 2, (Integer.MAX_VALUE / 2) / 2 + 1, 20, 100))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("too large");
+        assertThatThrownBy(() -> new AudioMixer(48_000, 100_000, 100_000, 20, 100))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("too large");
+        assertThatThrownBy(() -> new AudioMixer(Integer.MAX_VALUE, 6, 0, 20, 100))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("too large");
+    }
+
+    @Test
+    void zeroSampleFramesDoNotEmitPhantomSilenceOrPreventStallEviction() throws Exception {
+        // Finite stream containing only 0-sample frames emits nothing.
+        AudioMixer finiteMixer = new AudioMixer(48_000, 1, 2, 20, 100);
+        try {
+            finiteMixer.addStream(List.of(
+                    AudioFrame.create(48_000, 1, 0),
+                    AudioFrame.create(48_000, 1, 0)));
+            finiteMixer.endInput();
+            assertThat(finiteMixer.nextFrame()).isEmpty();
+        } finally {
+            finiteMixer.close();
+        }
+
+        // A 0-sample frame followed by real audio still delivers the real audio.
+        AudioMixer mixedWithReal = new AudioMixer(48_000, 1, 2, 20, 100);
+        try {
+            mixedWithReal.addStream(List.of(
+                    AudioFrame.create(48_000, 1, 0),
+                    AudioFrame.fromPcm16(new short[] {7, 8}, 48_000, 1)));
+            mixedWithReal.endInput();
+            Optional<AudioFrame> real = mixedWithReal.nextFrame();
+            assertThat(real).isPresent();
+            assertThat(real.get().pcm16()).containsExactly((short) 7, (short) 8);
+            assertThat(mixedWithReal.nextFrame()).isEmpty();
+        } finally {
+            mixedWithReal.close();
+        }
+
+        // Metadata mismatch is still validated even for 0-sample frames.
+        AudioMixer mismatchMixer = new AudioMixer(48_000, 1, 2, 20, 100);
+        try {
+            mismatchMixer.addStream(List.of(AudioFrame.create(44_100, 1, 0)));
+            mismatchMixer.endInput();
+            assertThatThrownBy(mismatchMixer::nextFrame)
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("sample rate");
+        } finally {
+            mismatchMixer.close();
+        }
+
+        // Repeated 0-sample frames on an open AudioStream must neither emit phantom silence
+        // nor reset stall eviction after endInput().
+        try (FakeAudioStreamEnv env = new FakeAudioStreamEnv()) {
+            long emptyHandle = 7_401L;
+            AudioStream emptyStream = env.openStream(6_401L, emptyHandle);
+            AudioMixer stalledEmptyMixer = new AudioMixer(48_000, 1, 2, 20, 100);
+            AtomicBoolean stopProducer = new AtomicBoolean();
+            AtomicReference<Throwable> producerError = new AtomicReference<>();
+
+            Thread emptyProducer = new Thread(() -> {
+                try {
+                    while (!stopProducer.get()) {
+                        env.emitFrame(emptyHandle, new short[0]);
+                        Thread.sleep(10);
+                    }
+                } catch (Throwable t) {
+                    producerError.compareAndSet(null, t);
+                }
+            }, "mixer-empty-frame-producer");
+
+            try {
+                stalledEmptyMixer.addStream(emptyStream);
+                stalledEmptyMixer.endInput();
+                emptyProducer.start();
+
+                assertThat(stalledEmptyMixer.nextFrame()).isEmpty();
+                assertThat(producerError.get()).isNull();
+            } finally {
+                stopProducer.set(true);
+                emptyProducer.join(5_000);
+                stalledEmptyMixer.close();
+                emptyStream.close();
+            }
+        }
+    }
+
     private static final class FakeAudioStreamEnv implements AutoCloseable {
 
         private final AudioTestFakeTransport fake = new AudioTestFakeTransport();
