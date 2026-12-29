@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-29
+
 ### Added
 
 - **FlexFEC controls (`livekit-ffi` v0.20.0)** — added `FecProtection`, `FecProtectionMode`, `FecProtectionLevel`, `RoomOptions.Builder.flexFec(Boolean)` (native default enabled), `TrackPublishOptions.Builder.fec(FecProtection)`, `LocalTrackPublication.setFecProtection(FecProtection)`, and `RemoteTrackPublication.setFecProtection(FecProtection)`.
@@ -68,7 +70,8 @@ Initial public release of the Apache-2.0 licensed LiveKit Java realtime SDK.
 - **Five-platform native classifier packaging** — `livekit-rtc-natives` publishes independently classified JARs for `windows-x86_64`, `linux-x86_64`, `linux-aarch64`, `macos-arm64` and `macos-x86_64`; the default, sources and Javadoc JARs contain no native binaries. Native libraries are extracted atomically from the classpath JAR under `${java.io.tmpdir}/livekit-ffi-cache/0.18.0/`.
 - **Release and CI infrastructure** — Stock JDK 21 packaged-consumer verification, WSL LiveKit E2E suite, GitHub Actions CI across Linux/Windows/macOS, Maven Central `ossrh` publishing profile (Central Publishing Plugin + GPG signing) and `v*` tag release workflow.
 
-[Unreleased]: https://github.com/kongweiguang/livekit-java/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/kongweiguang/livekit-java/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/kongweiguang/livekit-java/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/kongweiguang/livekit-java/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/kongweiguang/livekit-java/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/kongweiguang/livekit-java/releases/tag/v0.1.0
