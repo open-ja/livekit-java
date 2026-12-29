@@ -123,7 +123,6 @@ public final class RoomSessionStateMachine implements RoomStateAccess {
         Objects.requireNonNull(url, "url");
         Objects.requireNonNull(token, "token");
         RoomOptions effective = options != null ? options : RoomOptions.defaults();
-        ConnectFuture callerFuture = new ConnectFuture();
 
         long attemptGeneration;
         ConnectAttempt attempt;
@@ -144,8 +143,7 @@ public final class RoomSessionStateMachine implements RoomStateAccess {
             this.roomInfo = RoomInfoSnapshot.empty();
             this.firstSidFuture = new CompletableFuture<>();
             this.firstSidOutcomeClaimed = false;
-            attempt = new ConnectAttempt(attemptGeneration, callerFuture);
-            callerFuture.bind(attempt);
+            attempt = new ConnectAttempt(attemptGeneration);
             pendingConnect = attempt;
         }
 
@@ -163,7 +161,7 @@ public final class RoomSessionStateMachine implements RoomStateAccess {
                 response -> response.getConnect().getAsyncId(),
                 (event, error) -> handleConnectState(
                         attemptGeneration, finalAttempt, event, error));
-        return callerFuture;
+        return attempt.callerFuture;
     }
 
     /**
@@ -612,19 +610,24 @@ public final class RoomSessionStateMachine implements RoomStateAccess {
      * Processes a native {@code ConnectCallback} on the room state lane.
      *
      * <p>The attempt transitions {@code IN_FLIGHT -> INSTALLING -> COMMITTED}
-     * under {@code stateLock}. Once {@code COMMITTED} is claimed, external
-     * cancellation/timeout on {@link ConnectFuture} is rejected so
-     * {@code CONNECTED} state, {@code onConnected} callbacks, and off-lane
-     * future completion always agree. Any setup failure or mid-setup
-     * cancellation before commit still performs the readiness handshake (if
-     * not yet attempted) and sends a compensating {@code DisconnectRequest}
-     * before dropping handles so the native Rust room task never hangs.
+     * under {@code stateLock}. {@code roomInfo} is published only at the atomic
+     * {@code COMMITTED} point so {@link #sid()} cannot resolve prematurely
+     * while setup is still in progress. Once {@code COMMITTED} is claimed,
+     * external cancellation/timeout on {@link ConnectFuture} is rejected and
+     * post-commit notifications run completely outside the pre-commit setup
+     * {@code try/catch} so post-commit errors never trigger setup teardown.
+     * Any setup failure or mid-setup cancellation before commit still performs
+     * the readiness handshake (if not yet attempted) and sends a compensating
+     * {@code DisconnectRequest} before dropping handles so the native Rust room
+     * task never hangs.
      */
     private void handleConnectSuccess(long gen, ConnectAttempt attempt, FfiEvent event) {
         if (event == null || event.getMessageCase() != FfiEvent.MessageCase.CONNECT) {
             ConnectException failure =
                     new ConnectException("Room connection failed: unexpected callback");
-            runtime.dropOwnedHandles(event);
+            if (event != null) {
+                runtime.dropOwnedHandles(event);
+            }
             failInFlightConnect(gen, attempt, failure);
             return;
         }
@@ -671,14 +674,15 @@ public final class RoomSessionStateMachine implements RoomStateAccess {
         AutoCloseable listenerRegistration = null;
         AutoCloseable shutdownHookRegistration = null;
         Session newSession = null;
+        RoomInfoSnapshot committedInfo;
         boolean participantHandlesResolved = false;
         boolean readyForRoomEventAttempted = false;
         try {
             adoptedHandle = runtime.adoptHandle(roomHandleId);
 
             // Parse initial room info before registering listeners, but defer
-            // resolving firstSidFuture until commit so a setup failure or late
-            // cancellation never resolves SID for a failed attempt.
+            // publishing this.roomInfo and resolving firstSidFuture until the
+            // atomic commit point so sid() cannot observe an uncommitted SID.
             RoomInfoSnapshot info = RoomProtoMapping.roomInfo(result.getRoom().getInfo());
 
             // Register the direct ordered room-event sink BEFORE sending
@@ -700,7 +704,6 @@ public final class RoomSessionStateMachine implements RoomStateAccess {
                     throw new CancelledConnectException();
                 }
                 this.session = createdSession;
-                this.roomInfo = info;
                 newSession = createdSession;
             }
 
@@ -731,6 +734,7 @@ public final class RoomSessionStateMachine implements RoomStateAccess {
                         && attempt.state == ConnectAttemptState.INSTALLING) {
                     attempt.state = ConnectAttemptState.COMMITTED;
                     pendingConnect = null;
+                    this.roomInfo = info;
                     committed = true;
                 } else {
                     committed = false;
@@ -739,18 +743,7 @@ public final class RoomSessionStateMachine implements RoomStateAccess {
             if (!committed) {
                 throw new CancelledConnectException();
             }
-
-            // Once COMMITTED, external cancellation cannot win on callerFuture.
-            // Resolve SID, publish CONNECTED, notify listeners, and always
-            // complete callerFuture on the application executor (never on
-            // stateLane) so continuations cannot deadlock state progress.
-            try {
-                resolveFirstSid(gen, info.sid());
-                updateConnectionState(ConnectionState.CONNECTED);
-                notifier.connected();
-            } finally {
-                completeConnectOffLane(attempt.callerFuture);
-            }
+            committedInfo = info;
         } catch (CancelledConnectException cancelled) {
             ConnectException cancelError = new ConnectException("Room connection was cancelled");
             CompletableFuture<String> sidToFail;
@@ -774,6 +767,7 @@ public final class RoomSessionStateMachine implements RoomStateAccess {
                     readyForRoomEventAttempted,
                     DisconnectReason.CLIENT_INITIATED);
             releaseInstallingAttemptAfterTeardown(gen, attempt);
+            return;
         } catch (Throwable t) {
             ConnectException failure = new ConnectException(
                     "Failed to establish room connection: " + messageOf(t), t);
@@ -808,6 +802,19 @@ public final class RoomSessionStateMachine implements RoomStateAccess {
             if (shouldFailCaller) {
                 completeConnectExceptionallyOffLane(attempt.callerFuture, failure);
             }
+            return;
+        }
+
+        // Post-commit phase: runs completely outside the pre-commit setup
+        // try/catch so a notifier exception cannot trigger setup teardown.
+        // Once COMMITTED, external cancellation cannot win on callerFuture,
+        // and callerFuture is always completed off-lane in finally.
+        try {
+            resolveFirstSid(gen, committedInfo.sid());
+            updateConnectionState(ConnectionState.CONNECTED);
+            notifier.connected();
+        } finally {
+            completeConnectOffLane(attempt.callerFuture);
         }
     }
 
@@ -956,20 +963,29 @@ public final class RoomSessionStateMachine implements RoomStateAccess {
      * and bumps {@code generation} before the future completes so an immediate
      * retry (including from a synchronous continuation on the cancelled future)
      * succeeds while the late native callback is fenced as stale and aborted.
-     * When the attempt is {@code INSTALLING}, marking it {@code ABANDONED}
-     * causes {@link #handleConnectSuccess} to roll back before publishing
-     * {@code CONNECTED}. Once {@code COMMITTED}, external abort is rejected so
-     * listeners and the returned future never disagree.
+     * Any claimed {@code firstSidFuture} is returned to the caller so it is
+     * failed only <em>after</em> {@code super.cancel}/{@code super.complete*}
+     * finishes. When two threads invoke {@code cancel()} concurrently, the
+     * second caller observes {@code abandonedByCancel == true} and still drives
+     * {@code super.cancel} so {@code cancel()} never returns {@code false}
+     * while {@code isDone()} is {@code false}. Once {@code COMMITTED}, external
+     * abort is rejected so listeners and the returned future never disagree.
      */
-    private boolean tryAbandonConnectExternally(ConnectAttempt attempt) {
-        CompletableFuture<String> sidToFail = null;
+    private ExternalAbortResult tryAbandonConnectExternally(
+            ConnectAttempt attempt, boolean isCancel) {
         synchronized (stateLock) {
-            if (attempt.state == ConnectAttemptState.COMMITTED
-                    || attempt.state == ConnectAttemptState.ABANDONED) {
-                return false;
+            if (attempt.state == ConnectAttemptState.COMMITTED) {
+                return ExternalAbortResult.REJECTED;
+            }
+            if (attempt.state == ConnectAttemptState.ABANDONED) {
+                return (isCancel && attempt.abandonedByCancel)
+                        ? ExternalAbortResult.PROCEED_WITHOUT_SID
+                        : ExternalAbortResult.REJECTED;
             }
             ConnectAttemptState previous = attempt.state;
             attempt.state = ConnectAttemptState.ABANDONED;
+            attempt.abandonedByCancel = isCancel;
+            CompletableFuture<String> sidToFail = null;
             if (previous == ConnectAttemptState.IN_FLIGHT && pendingConnect == attempt) {
                 sidToFail = claimFirstSidLocked(attempt.generation);
                 pendingConnect = null;
@@ -977,12 +993,16 @@ public final class RoomSessionStateMachine implements RoomStateAccess {
                     generation++;
                 }
             }
+            return new ExternalAbortResult(true, sidToFail);
         }
+    }
+
+    /** Fails a first-SID future claimed during external connect abandonment. */
+    private void failClaimedSidCancelled(CompletableFuture<String> sidToFail) {
         if (sidToFail != null) {
             completeOffLaneExceptionally(
                     sidToFail, new ConnectException("Room connection was cancelled"));
         }
-        return true;
     }
 
     /** Completes a committed {@link ConnectFuture} off the state lane. */
@@ -1158,19 +1178,22 @@ public final class RoomSessionStateMachine implements RoomStateAccess {
     }
 
     private void disconnectWhileConnecting(ConnectAttempt attempt) {
+        boolean installing;
         boolean shouldFailCaller = false;
         CompletableFuture<String> sidToFail = null;
         synchronized (stateLock) {
-            if (attempt.state == ConnectAttemptState.IN_FLIGHT
-                    || attempt.state == ConnectAttemptState.INSTALLING) {
+            installing = attempt.state == ConnectAttemptState.INSTALLING;
+            if (attempt.state == ConnectAttemptState.IN_FLIGHT || installing) {
                 attempt.state = ConnectAttemptState.ABANDONED;
                 shouldFailCaller = true;
             }
             if (pendingConnect == attempt) {
                 sidToFail = claimFirstSidLocked(attempt.generation);
-                pendingConnect = null;
-                if (generation == attempt.generation) {
-                    generation++;
+                if (!installing) {
+                    pendingConnect = null;
+                    if (generation == attempt.generation) {
+                        generation++;
+                    }
                 }
             }
         }
@@ -1213,8 +1236,17 @@ public final class RoomSessionStateMachine implements RoomStateAccess {
         }
     }
 
+    /**
+     * Closes the room on {@code stateLane}. When invoked re-entrantly while a
+     * connect attempt is actively {@code INSTALLING}, teardown of the
+     * half-installed native room is deferred to the active
+     * {@link #handleConnectSuccess} frame so {@code ReadyForRoomEventRequest}
+     * and {@code DisconnectRequest} always fire before handle drop without
+     * emitting an unmatched {@code onDisconnected}.
+     */
     private void closeOnLane() {
         ConnectAttempt attempt;
+        boolean installing = false;
         boolean shouldFailCaller = false;
         CompletableFuture<String> sidToFail = null;
         Session current;
@@ -1224,19 +1256,21 @@ public final class RoomSessionStateMachine implements RoomStateAccess {
             }
             closed = true;
             attempt = pendingConnect;
-            pendingConnect = null;
             if (attempt != null) {
-                if (attempt.state == ConnectAttemptState.IN_FLIGHT
-                        || attempt.state == ConnectAttemptState.INSTALLING) {
+                installing = attempt.state == ConnectAttemptState.INSTALLING;
+                if (attempt.state == ConnectAttemptState.IN_FLIGHT || installing) {
                     attempt.state = ConnectAttemptState.ABANDONED;
                     shouldFailCaller = true;
                 }
                 sidToFail = claimFirstSidLocked(attempt.generation);
-                if (generation == attempt.generation) {
-                    generation++;
+                if (!installing) {
+                    pendingConnect = null;
+                    if (generation == attempt.generation) {
+                        generation++;
+                    }
                 }
             }
-            current = session;
+            current = installing ? null : session;
         }
         if (attempt != null && shouldFailCaller) {
             completeConnectExceptionallyOffLane(
@@ -1365,6 +1399,7 @@ public final class RoomSessionStateMachine implements RoomStateAccess {
                 ? unwrapCompletion(error)
                 : new FfiPanicException("LiveKit FFI runtime failed");
         ConnectAttempt attempt;
+        boolean installing = false;
         boolean shouldFailCaller = false;
         CompletableFuture<String> sidToFail = null;
         Session current;
@@ -1374,15 +1409,17 @@ public final class RoomSessionStateMachine implements RoomStateAccess {
             }
             attempt = pendingConnect;
             if (attempt != null) {
-                pendingConnect = null;
-                if (attempt.state == ConnectAttemptState.IN_FLIGHT
-                        || attempt.state == ConnectAttemptState.INSTALLING) {
+                installing = attempt.state == ConnectAttemptState.INSTALLING;
+                if (attempt.state == ConnectAttemptState.IN_FLIGHT || installing) {
                     attempt.state = ConnectAttemptState.ABANDONED;
                     shouldFailCaller = true;
                 }
                 sidToFail = claimFirstSidLocked(gen);
+                if (!installing) {
+                    pendingConnect = null;
+                }
             }
-            current = session;
+            current = installing ? null : session;
         }
         if (sidToFail != null) {
             completeOffLaneExceptionally(sidToFail, cause);
@@ -1392,7 +1429,7 @@ public final class RoomSessionStateMachine implements RoomStateAccess {
         }
         if (current != null) {
             cleanupSession(current, DisconnectReason.UNKNOWN, true);
-        } else if (connectionState != ConnectionState.DISCONNECTED) {
+        } else if (!installing && connectionState != ConnectionState.DISCONNECTED) {
             updateConnectionState(ConnectionState.DISCONNECTED);
             failFirstSidIfUnresolved(gen, cause);
         }
@@ -1656,16 +1693,25 @@ public final class RoomSessionStateMachine implements RoomStateAccess {
         ABANDONED
     }
 
-    private static final class ConnectAttempt {
+    private record ExternalAbortResult(boolean proceed, CompletableFuture<String> sidToFail) {
+
+        private static final ExternalAbortResult REJECTED = new ExternalAbortResult(false, null);
+        private static final ExternalAbortResult PROCEED_WITHOUT_SID =
+                new ExternalAbortResult(true, null);
+    }
+
+    private final class ConnectAttempt {
 
         private final long generation;
         private final ConnectFuture callerFuture;
         /** Guarded by {@link RoomSessionStateMachine#stateLock}. */
         private ConnectAttemptState state = ConnectAttemptState.IN_FLIGHT;
+        /** Guarded by {@link RoomSessionStateMachine#stateLock}. */
+        private boolean abandonedByCancel;
 
-        private ConnectAttempt(long generation, ConnectFuture callerFuture) {
+        private ConnectAttempt(long generation) {
             this.generation = generation;
-            this.callerFuture = callerFuture;
+            this.callerFuture = new ConnectFuture(this);
         }
     }
 
@@ -1677,57 +1723,77 @@ public final class RoomSessionStateMachine implements RoomStateAccess {
      */
     private final class ConnectFuture extends CompletableFuture<Void> {
 
-        private volatile ConnectAttempt attempt;
+        private final ConnectAttempt attempt;
 
-        private void bind(ConnectAttempt attempt) {
-            this.attempt = attempt;
+        private ConnectFuture(ConnectAttempt attempt) {
+            this.attempt = Objects.requireNonNull(attempt, "attempt");
         }
 
         @Override
         public boolean cancel(boolean mayInterruptIfRunning) {
-            ConnectAttempt current = this.attempt;
-            if (current != null && !tryAbandonConnectExternally(current)) {
-                return isCancelled();
+            ExternalAbortResult abort = tryAbandonConnectExternally(attempt, true);
+            if (!abort.proceed()) {
+                return false;
             }
-            return super.cancel(mayInterruptIfRunning);
+            try {
+                return super.cancel(mayInterruptIfRunning);
+            } finally {
+                failClaimedSidCancelled(abort.sidToFail());
+            }
         }
 
         @Override
         public boolean completeExceptionally(Throwable ex) {
             Objects.requireNonNull(ex, "ex");
-            ConnectAttempt current = this.attempt;
-            if (current != null && !tryAbandonConnectExternally(current)) {
+            ExternalAbortResult abort = tryAbandonConnectExternally(attempt, false);
+            if (!abort.proceed()) {
                 return false;
             }
-            return super.completeExceptionally(ex);
+            try {
+                return super.completeExceptionally(ex);
+            } finally {
+                failClaimedSidCancelled(abort.sidToFail());
+            }
         }
 
         @Override
         public boolean complete(Void value) {
-            ConnectAttempt current = this.attempt;
-            if (current != null && !tryAbandonConnectExternally(current)) {
+            ExternalAbortResult abort = tryAbandonConnectExternally(attempt, false);
+            if (!abort.proceed()) {
                 return false;
             }
-            return super.complete(value);
+            try {
+                return super.complete(value);
+            } finally {
+                failClaimedSidCancelled(abort.sidToFail());
+            }
         }
 
         @Override
         public void obtrudeValue(Void value) {
-            ConnectAttempt current = this.attempt;
-            if (current != null && !tryAbandonConnectExternally(current)) {
+            ExternalAbortResult abort = tryAbandonConnectExternally(attempt, false);
+            if (!abort.proceed()) {
                 return;
             }
-            super.obtrudeValue(value);
+            try {
+                super.obtrudeValue(value);
+            } finally {
+                failClaimedSidCancelled(abort.sidToFail());
+            }
         }
 
         @Override
         public void obtrudeException(Throwable ex) {
             Objects.requireNonNull(ex, "ex");
-            ConnectAttempt current = this.attempt;
-            if (current != null && !tryAbandonConnectExternally(current)) {
+            ExternalAbortResult abort = tryAbandonConnectExternally(attempt, false);
+            if (!abort.proceed()) {
                 return;
             }
-            super.obtrudeException(ex);
+            try {
+                super.obtrudeException(ex);
+            } finally {
+                failClaimedSidCancelled(abort.sidToFail());
+            }
         }
 
         private boolean completeFromStateMachine() {
