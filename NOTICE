@@ -4,8 +4,8 @@ Copyright 2026 kongweiguang
 This product includes software developed by LiveKit, Inc. (https://livekit.io/):
 
 - Vendored LiveKit FFI protocol definitions (livekit-rtc/src/main/proto/*.proto)
-  from livekit/rust-sdks at commit 505e01afc625ccc18dd49ed6542d7afb8e74c772.
-- Prebuilt livekit-ffi v0.18.0 native libraries for Windows, Linux and macOS
+  from livekit/rust-sdks at commit 3e9c6ef26537d11623a56729ffb56f42cccfe2a0.
+- Prebuilt livekit-ffi v0.20.0 native libraries for Windows, Linux and macOS
   distributed from livekit/rust-sdks GitHub Releases.
 
 LiveKit, Inc. software is licensed under the Apache License, Version 2.0.

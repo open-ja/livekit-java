@@ -91,4 +91,16 @@ public final class RemoteTrackPublication extends TrackPublication {
         }
         TrackOperations.setRemoteTrackQuality(runtimeInternal(), this, quality);
     }
+
+    /**
+     * Requests FlexFEC repair packets from the SFU for this remote video track
+     * without renegotiation.
+     *
+     * <p>The requested protection is preserved across resubscriptions and full
+     * reconnects.
+     */
+    public void setFecProtection(FecProtection protection) {
+        Objects.requireNonNull(protection, "protection");
+        TrackOperations.setRemoteTrackFecProtection(runtimeInternal(), this, protection);
+    }
 }

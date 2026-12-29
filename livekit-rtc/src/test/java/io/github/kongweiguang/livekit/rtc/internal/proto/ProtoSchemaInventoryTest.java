@@ -51,9 +51,10 @@ class ProtoSchemaInventoryTest {
         Properties manifest = loadManifest(manifestPath);
 
         assertThat(manifest.getProperty("rust.sdks.commit"))
-                .isEqualTo("505e01afc625ccc18dd49ed6542d7afb8e74c772");
-        assertThat(manifest.getProperty("livekit.ffi.version")).isEqualTo("0.18.0");
-        assertThat(manifest.getProperty("python.sdk.version")).isEqualTo("1.3.0");
+                .isEqualTo("3e9c6ef26537d11623a56729ffb56f42cccfe2a0");
+        assertThat(manifest.getProperty("livekit.ffi.version")).isEqualTo("0.20.0");
+        assertThat(manifest.getProperty("livekit.ffi.release.tag")).isEqualTo("livekit-ffi/v0.20.0");
+        assertThat(manifest.getProperty("python.sdk.version")).isEqualTo("1.4.0");
         assertThat(manifest.getProperty("proto.java.package"))
                 .isEqualTo("io.github.kongweiguang.livekit.rtc.internal.proto");
 

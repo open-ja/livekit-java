@@ -17,6 +17,9 @@ import io.github.kongweiguang.livekit.rtc.participant.ParticipantKindDetail;
 import io.github.kongweiguang.livekit.rtc.participant.ParticipantSnapshot;
 import io.github.kongweiguang.livekit.rtc.participant.ParticipantState;
 import io.github.kongweiguang.livekit.rtc.track.DegradationPreference;
+import io.github.kongweiguang.livekit.rtc.track.FecProtection;
+import io.github.kongweiguang.livekit.rtc.track.FecProtectionLevel;
+import io.github.kongweiguang.livekit.rtc.track.FecProtectionMode;
 import io.github.kongweiguang.livekit.rtc.track.StreamState;
 import io.github.kongweiguang.livekit.rtc.track.TrackKind;
 import io.github.kongweiguang.livekit.rtc.track.TrackPublishOptions;
@@ -290,7 +293,46 @@ public final class DomainProtoMapping {
                             .setMaxBitrate(options.audioEncoding().maxBitrate())
                             .buildPartial());
         }
+        if (options.fec() != null) {
+            builder.setFec(toProto(options.fec()));
+        }
         return builder.buildPartial();
+    }
+
+    public static io.github.kongweiguang.livekit.rtc.internal.proto.FecProtection toProto(
+            FecProtection protection) {
+        return io.github.kongweiguang.livekit.rtc.internal.proto.FecProtection.newBuilder()
+                .setMode(toProto(protection.mode()))
+                .setLevel(toProto(protection.level()))
+                .buildPartial();
+    }
+
+    private static io.github.kongweiguang.livekit.rtc.internal.proto.FecProtectionMode toProto(
+            FecProtectionMode mode) {
+        return switch (mode) {
+            case DISABLED ->
+                    io.github.kongweiguang.livekit.rtc.internal.proto.FecProtectionMode.FEC_MODE_DISABLED;
+            case ADAPTIVE ->
+                    io.github.kongweiguang.livekit.rtc.internal.proto.FecProtectionMode.FEC_MODE_ADAPTIVE;
+            case FIXED ->
+                    io.github.kongweiguang.livekit.rtc.internal.proto.FecProtectionMode.FEC_MODE_FIXED;
+            case MINIMUM ->
+                    io.github.kongweiguang.livekit.rtc.internal.proto.FecProtectionMode.FEC_MODE_MINIMUM;
+        };
+    }
+
+    private static io.github.kongweiguang.livekit.rtc.internal.proto.FecProtectionLevel toProto(
+            FecProtectionLevel level) {
+        return switch (level) {
+            case UNSPECIFIED ->
+                    io.github.kongweiguang.livekit.rtc.internal.proto.FecProtectionLevel.FEC_LEVEL_UNSPECIFIED;
+            case LOW ->
+                    io.github.kongweiguang.livekit.rtc.internal.proto.FecProtectionLevel.FEC_LEVEL_LOW;
+            case MEDIUM ->
+                    io.github.kongweiguang.livekit.rtc.internal.proto.FecProtectionLevel.FEC_LEVEL_MEDIUM;
+            case HIGH ->
+                    io.github.kongweiguang.livekit.rtc.internal.proto.FecProtectionLevel.FEC_LEVEL_HIGH;
+        };
     }
 
     private static io.github.kongweiguang.livekit.rtc.internal.proto.VideoCodec toProto(

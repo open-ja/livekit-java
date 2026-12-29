@@ -28,6 +28,8 @@ import io.github.kongweiguang.livekit.rtc.internal.proto.DisconnectResponse;
 import io.github.kongweiguang.livekit.rtc.internal.proto.Disconnected;
 import io.github.kongweiguang.livekit.rtc.internal.proto.EnableRemoteTrackPublicationRequest;
 import io.github.kongweiguang.livekit.rtc.internal.proto.EnableRemoteTrackPublicationResponse;
+import io.github.kongweiguang.livekit.rtc.internal.proto.FecProtectionLevel;
+import io.github.kongweiguang.livekit.rtc.internal.proto.FecProtectionMode;
 import io.github.kongweiguang.livekit.rtc.internal.proto.FfiEvent;
 import io.github.kongweiguang.livekit.rtc.internal.proto.FfiOwnedHandle;
 import io.github.kongweiguang.livekit.rtc.internal.proto.FfiRequest;
@@ -72,6 +74,10 @@ import io.github.kongweiguang.livekit.rtc.internal.proto.SetLocalMetadataRespons
 import io.github.kongweiguang.livekit.rtc.internal.proto.SetLocalNameCallback;
 import io.github.kongweiguang.livekit.rtc.internal.proto.SetLocalNameRequest;
 import io.github.kongweiguang.livekit.rtc.internal.proto.SetLocalNameResponse;
+import io.github.kongweiguang.livekit.rtc.internal.proto.SetLocalTrackPublicationFecProtectionRequest;
+import io.github.kongweiguang.livekit.rtc.internal.proto.SetLocalTrackPublicationFecProtectionResponse;
+import io.github.kongweiguang.livekit.rtc.internal.proto.SetRemoteTrackPublicationFecProtectionRequest;
+import io.github.kongweiguang.livekit.rtc.internal.proto.SetRemoteTrackPublicationFecProtectionResponse;
 import io.github.kongweiguang.livekit.rtc.internal.proto.SetRemoteTrackPublicationQualityRequest;
 import io.github.kongweiguang.livekit.rtc.internal.proto.SetRemoteTrackPublicationQualityResponse;
 import io.github.kongweiguang.livekit.rtc.internal.proto.SetSubscribedRequest;
@@ -102,10 +108,12 @@ import io.github.kongweiguang.livekit.rtc.participant.ParticipantState;
 import io.github.kongweiguang.livekit.rtc.participant.RemoteParticipant;
 import io.github.kongweiguang.livekit.rtc.track.AudioEncoding;
 import io.github.kongweiguang.livekit.rtc.track.AudioTrackFeature;
+import io.github.kongweiguang.livekit.rtc.track.FecProtection;
 import io.github.kongweiguang.livekit.rtc.track.FrameMetadataFeature;
 import io.github.kongweiguang.livekit.rtc.track.LocalAudioTrack;
 import io.github.kongweiguang.livekit.rtc.track.LocalTrack;
 import io.github.kongweiguang.livekit.rtc.track.LocalTrackPublication;
+import io.github.kongweiguang.livekit.rtc.track.LocalVideoTrack;
 import io.github.kongweiguang.livekit.rtc.track.ParticipantTrackPermission;
 import io.github.kongweiguang.livekit.rtc.track.RemoteAudioTrack;
 import io.github.kongweiguang.livekit.rtc.track.RemoteTrack;
@@ -306,6 +314,72 @@ class RoomParticipantsAndTracksTest {
                 .isInstanceOf(IllegalStateException.class);
         room.close();
         assertThat(fake.liveHandles).isEmpty();
+    }
+
+    @Test
+    void localTrackPublicationSetFecProtectionSendsRequestAndSurfacesError() throws Exception {
+        connectMinimal();
+        long trackHandle = 6091L;
+        long pubHandle = 6092L;
+        fake.trackHandle(trackHandle);
+        fake.trackHandle(pubHandle);
+        LocalVideoTrack track = new LocalVideoTrack(
+                room,
+                new TrackSnapshot("", "cam", TrackKind.VIDEO, StreamState.ACTIVE, false),
+                trackHandle);
+
+        CompletableFuture<LocalTrackPublication> publishFuture =
+                room.localParticipant().publishTrack(
+                        track,
+                        TrackPublishOptions.builder()
+                                .source(TrackSource.CAMERA)
+                                .fec(FecProtection.adaptive())
+                                .build());
+        PublishTrackRequest publish = lastRequest(FfiRequest.MessageCase.PUBLISH_TRACK)
+                .getPublishTrack();
+        assertThat(publish.getOptions().hasFec()).isTrue();
+        assertThat(publish.getOptions().getFec().getMode())
+                .isEqualTo(FecProtectionMode.FEC_MODE_ADAPTIVE);
+
+        fake.emit(FfiEvent.newBuilder()
+                .setPublishTrack(PublishTrackCallback.newBuilder()
+                        .setAsyncId(publish.getRequestAsyncId())
+                        .setPublication(ownedTrackPublication(
+                                pubHandle,
+                                "pub-cam",
+                                "cam",
+                                TrackKind.VIDEO,
+                                TrackSource.CAMERA,
+                                false,
+                                1280,
+                                720,
+                                "video/vp8",
+                                false,
+                                List.of(),
+                                List.of()))
+                        .buildPartial())
+                .buildPartial());
+        LocalTrackPublication publication = publishFuture.get(5, TimeUnit.SECONDS);
+
+        publication.setFecProtection(FecProtection.fixed(
+                io.github.kongweiguang.livekit.rtc.track.FecProtectionLevel.HIGH));
+        SetLocalTrackPublicationFecProtectionRequest fecRequest = lastRequest(
+                FfiRequest.MessageCase.SET_LOCAL_TRACK_PUBLICATION_FEC_PROTECTION)
+                .getSetLocalTrackPublicationFecProtection();
+        assertThat(fecRequest.getTrackPublicationHandle()).isEqualTo(pubHandle);
+        assertThat(fecRequest.getProtection().getMode())
+                .isEqualTo(FecProtectionMode.FEC_MODE_FIXED);
+        assertThat(fecRequest.getProtection().getLevel())
+                .isEqualTo(FecProtectionLevel.FEC_LEVEL_HIGH);
+        assertThatThrownBy(() -> publication.setFecProtection(null))
+                .isInstanceOf(NullPointerException.class);
+
+        fake.localFecProtectionError = "simulcast tracks do not support FlexFEC";
+        assertThatThrownBy(() -> publication.setFecProtection(FecProtection.disabled()))
+                .isInstanceOf(FfiException.class)
+                .hasMessageContaining("pub-cam")
+                .hasMessageContaining("simulcast tracks do not support FlexFEC");
+        fake.localFecProtectionError = null;
     }
 
     @Test
@@ -1088,6 +1162,20 @@ class RoomParticipantsAndTracksTest {
         assertThat(qualityRequest.getQuality())
                 .isEqualTo(io.github.kongweiguang.livekit.rtc.internal.proto.VideoQuality
                         .VIDEO_QUALITY_HIGH);
+
+        // Remote FlexFEC protection can be updated without renegotiation even before subscription.
+        videoPub.setFecProtection(FecProtection.minimum(
+                io.github.kongweiguang.livekit.rtc.track.FecProtectionLevel.MEDIUM));
+        SetRemoteTrackPublicationFecProtectionRequest remoteFecRequest = lastRequest(
+                FfiRequest.MessageCase.SET_REMOTE_TRACK_PUBLICATION_FEC_PROTECTION)
+                .getSetRemoteTrackPublicationFecProtection();
+        assertThat(remoteFecRequest.getTrackPublicationHandle()).isEqualTo(videoPubHandle);
+        assertThat(remoteFecRequest.getProtection().getMode())
+                .isEqualTo(FecProtectionMode.FEC_MODE_MINIMUM);
+        assertThat(remoteFecRequest.getProtection().getLevel())
+                .isEqualTo(FecProtectionLevel.FEC_LEVEL_MEDIUM);
+        assertThatThrownBy(() -> videoPub.setFecProtection(null))
+                .isInstanceOf(NullPointerException.class);
 
         long nonSimulcastPubHandle = 8102L;
         fake.trackHandle(nonSimulcastPubHandle);
@@ -2405,6 +2493,7 @@ class RoomParticipantsAndTracksTest {
 
         private volatile Consumer<byte[]> callback;
         private volatile Consumer<FfiRequest> requestHook;
+        private volatile String localFecProtectionError;
         private final List<FfiRequest> requests = new CopyOnWriteArrayList<>();
         private final List<Long> allDrops = new CopyOnWriteArrayList<>();
         private final List<Long> dropsAfterDispose = new CopyOnWriteArrayList<>();
@@ -2533,6 +2622,18 @@ class RoomParticipantsAndTracksTest {
                 case SET_REMOTE_TRACK_PUBLICATION_QUALITY -> FfiResponse.newBuilder()
                         .setSetRemoteTrackPublicationQuality(
                                 SetRemoteTrackPublicationQualityResponse.getDefaultInstance())
+                        .buildPartial();
+                case SET_REMOTE_TRACK_PUBLICATION_FEC_PROTECTION -> FfiResponse.newBuilder()
+                        .setSetRemoteTrackPublicationFecProtection(
+                                SetRemoteTrackPublicationFecProtectionResponse.getDefaultInstance())
+                        .buildPartial();
+                case SET_LOCAL_TRACK_PUBLICATION_FEC_PROTECTION -> FfiResponse.newBuilder()
+                        .setSetLocalTrackPublicationFecProtection(
+                                localFecProtectionError != null
+                                        ? SetLocalTrackPublicationFecProtectionResponse.newBuilder()
+                                                .setError(localFecProtectionError)
+                                                .buildPartial()
+                                        : SetLocalTrackPublicationFecProtectionResponse.getDefaultInstance())
                         .buildPartial();
                 case SET_TRACK_SUBSCRIPTION_PERMISSIONS -> FfiResponse.newBuilder()
                         .setSetTrackSubscriptionPermissions(

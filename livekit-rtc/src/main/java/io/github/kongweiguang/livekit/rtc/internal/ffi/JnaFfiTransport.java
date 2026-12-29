@@ -20,7 +20,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * JNA-backed {@link FfiTransport} for {@code livekit-ffi} v0.18.0.
+ * JNA-backed {@link FfiTransport} for {@code livekit-ffi}.
  *
  * <p>Memory-safety invariants enforced here:
  * <ul>

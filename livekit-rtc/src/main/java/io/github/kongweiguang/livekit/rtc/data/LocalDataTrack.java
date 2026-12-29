@@ -8,6 +8,7 @@ import io.github.kongweiguang.livekit.rtc.LiveKitException;
 import io.github.kongweiguang.livekit.rtc.Room;
 import io.github.kongweiguang.livekit.rtc.internal.proto.FfiRequest;
 import io.github.kongweiguang.livekit.rtc.internal.proto.FfiResponse;
+import io.github.kongweiguang.livekit.rtc.internal.proto.LocalDataTrackHasSubscribersRequest;
 import io.github.kongweiguang.livekit.rtc.internal.proto.LocalDataTrackIsPublishedRequest;
 import io.github.kongweiguang.livekit.rtc.internal.proto.LocalDataTrackTryPushRequest;
 import io.github.kongweiguang.livekit.rtc.internal.proto.LocalDataTrackUnpublishRequest;
@@ -77,6 +78,32 @@ public final class LocalDataTrack implements AutoCloseable {
                     "LocalDataTrackIsPublishedResponse was missing from FFI response");
         }
         return response.getLocalDataTrackIsPublished().getIsPublished();
+    }
+
+    /**
+     * Queries whether this track may currently have subscribers.
+     *
+     * <p>When room {@code dynacast} is enabled and the SFU reports zero
+     * subscribers, this returns {@code false} and {@link #tryPush(DataTrackFrame)}
+     * drops frames rather than sending them. Always returns {@code false} once
+     * the track has been closed.
+     */
+    public boolean hasSubscribers() {
+        if (closed.get()) {
+            return false;
+        }
+        FfiResponse response = handle.withBorrow(handleId -> runtime.sendRequest(
+                FfiRequest.newBuilder()
+                        .setLocalDataTrackHasSubscribers(LocalDataTrackHasSubscribersRequest
+                                .newBuilder()
+                                .setTrackHandle(handleId)
+                                .buildPartial())
+                        .buildPartial()));
+        if (response == null || !response.hasLocalDataTrackHasSubscribers()) {
+            throw new LiveKitException(
+                    "LocalDataTrackHasSubscribersResponse was missing from FFI response");
+        }
+        return response.getLocalDataTrackHasSubscribers().getHasSubscribers();
     }
 
     /**

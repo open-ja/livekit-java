@@ -24,6 +24,7 @@ import io.github.kongweiguang.livekit.rtc.internal.proto.DisconnectReason;
 import io.github.kongweiguang.livekit.rtc.internal.proto.FfiEvent;
 import io.github.kongweiguang.livekit.rtc.internal.proto.FfiRequest;
 import io.github.kongweiguang.livekit.rtc.internal.proto.FfiResponse;
+import io.github.kongweiguang.livekit.rtc.internal.proto.LocalDataTrackHasSubscribersResponse;
 import io.github.kongweiguang.livekit.rtc.internal.proto.LocalDataTrackIsPublishedResponse;
 import io.github.kongweiguang.livekit.rtc.internal.proto.LocalDataTrackTryPushRequest;
 import io.github.kongweiguang.livekit.rtc.internal.proto.LocalDataTrackTryPushError;
@@ -73,6 +74,7 @@ class DataTrackTest {
     private FfiRuntime runtime;
     private Room room;
     private volatile boolean published = true;
+    private volatile boolean hasSubscribers = true;
     private volatile boolean pushFails;
     private volatile long nextStreamHandle = STREAM_HANDLE;
 
@@ -128,6 +130,11 @@ class DataTrackTest {
                             .setIsPublished(published)
                             .buildPartial())
                     .buildPartial();
+            case LOCAL_DATA_TRACK_HAS_SUBSCRIBERS -> FfiResponse.newBuilder()
+                    .setLocalDataTrackHasSubscribers(LocalDataTrackHasSubscribersResponse.newBuilder()
+                            .setHasSubscribers(hasSubscribers)
+                            .buildPartial())
+                    .buildPartial();
             case LOCAL_DATA_TRACK_UNPUBLISH -> FfiResponse.newBuilder()
                     .setLocalDataTrackUnpublish(LocalDataTrackUnpublishResponse
                             .getDefaultInstance())
@@ -171,6 +178,13 @@ class DataTrackTest {
         published = false;
         assertThat(track.isPublished()).isFalse();
         published = true;
+        assertThat(track.hasSubscribers()).isTrue();
+        hasSubscribers = false;
+        assertThat(track.hasSubscribers()).isFalse();
+        hasSubscribers = true;
+        assertThat(Phase5TestSupport.lastRequest(
+                fake, FfiRequest.MessageCase.LOCAL_DATA_TRACK_HAS_SUBSCRIBERS)
+                .getLocalDataTrackHasSubscribers().getTrackHandle()).isEqualTo(trackHandle);
 
         byte[] payload = "frame-1".getBytes(StandardCharsets.UTF_8);
         track.tryPush(new DataTrackFrame(payload, 1234L));
@@ -205,6 +219,11 @@ class DataTrackTest {
 
         track.close();
         track.close();
+        int hasSubscribersCalls =
+                fake.requestCount(FfiRequest.MessageCase.LOCAL_DATA_TRACK_HAS_SUBSCRIBERS);
+        assertThat(track.hasSubscribers()).isFalse();
+        assertThat(fake.requestCount(FfiRequest.MessageCase.LOCAL_DATA_TRACK_HAS_SUBSCRIBERS))
+                .isEqualTo(hasSubscribersCalls);
         assertThat(fake.liveHandles).doesNotContain(trackHandle);
         assertThat(fake.allDrops.stream().filter(id -> id == trackHandle).count()).isEqualTo(1);
     }

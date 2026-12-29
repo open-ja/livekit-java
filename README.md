@@ -6,11 +6,11 @@
 [![Maven Central](https://img.shields.io/maven-central/v/io.github.kongweiguang/livekit-rtc.svg?label=Maven%20Central)](https://central.sonatype.com/artifact/io.github.kongweiguang/livekit-rtc)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![JDK](https://img.shields.io/badge/JDK-21%2B-blue.svg)](#requirements)
-[![livekit-ffi](https://img.shields.io/badge/livekit--ffi-v0.18.0-blue.svg)](https://github.com/livekit/rust-sdks/releases/tag/livekit-ffi%2Fv0.18.0)
+[![livekit-ffi](https://img.shields.io/badge/livekit--ffi-v0.20.0-blue.svg)](https://github.com/livekit/rust-sdks/releases/tag/livekit-ffi%2Fv0.20.0)
 
 **Build LiveKit voice agents, realtime media pipelines, and interactive bots directly in Java.**
 
-`livekit-java` is a **community-maintained** Java 21 realtime SDK built directly on LiveKit's official Rust `livekit-ffi` v0.18.0 via JNA — zero Python sidecar, no `--enable-preview`, minimal core deps (`jna`, `protobuf-java`, `slf4j-api`).
+`livekit-java` is a **community-maintained** Java 21 realtime SDK built directly on LiveKit's official Rust `livekit-ffi` v0.20.0 via JNA — zero Python sidecar, no `--enable-preview`, minimal core deps (`jna`, `protobuf-java`, `slf4j-api`).
 
 [Quickstart](#quickstart) · [Run the Voice Bot](#run-the-voice-bot) · [Feature Matrix](#feature-matrix) · [Recipes](#recipes) · [Architecture](#architecture) · [Building & Testing](#building--testing)
 
@@ -49,7 +49,7 @@ Native library resolution precedence:
 
 1. JVM property `-Dlivekit.ffi.path=/absolute/path/to/livekit_ffi.dll` (or `.so` / `.dylib`)
 2. Environment variable `LIVEKIT_LIB_PATH=/absolute/path/to/library`
-3. Classpath resource from the `livekit-rtc-natives:<classifier>` JAR, extracted atomically to `${java.io.tmpdir}/livekit-ffi-cache/0.18.0/<classifier>/<sha256>/` with cross-JVM file locking
+3. Classpath resource from the `livekit-rtc-natives:<classifier>` JAR, extracted atomically to `${java.io.tmpdir}/livekit-ffi-cache/0.20.0/<classifier>/<sha256>/` with cross-JVM file locking
 
 </details>
 
@@ -602,7 +602,7 @@ Start the dev server in WSL (`Ubuntu-22.04`), run the full verification with the
 .\scripts\start-wsl-livekit.ps1 -Action start
 
 .\mvnw.cmd clean verify `
-  "-Dlivekit.ffi.path=$PWD\.ffi-cache\0.18.0\windows-x86_64\livekit_ffi.dll" `
+  "-Dlivekit.ffi.path=$PWD\.ffi-cache\0.20.0\windows-x86_64\livekit_ffi.dll" `
   "-Dlivekit.url=ws://localhost:7880" `
   "-Dlivekit.apiKey=devkey" `
   "-Dlivekit.apiSecret=secret"
@@ -636,9 +636,9 @@ The script stages the verified cached DLL into `livekit-rtc-natives/staging/wind
 
 ## Continuous Integration & Release
 
-- **CI** (`.github/workflows/ci.yml`) runs `mvn verify` with the pinned native `livekit-ffi` v0.18.0 library on Linux, Windows and macOS, including the native integration tests, plus the packaged-consumer smoke check on Linux and Windows.
+- **CI** (`.github/workflows/ci.yml`) runs `mvn verify` with the pinned native `livekit-ffi` v0.20.0 library on Linux, Windows and macOS, including the native integration tests, plus the packaged-consumer smoke check on Linux and Windows.
 - **Release** (`v*` tag push or manual `workflow_dispatch` dry-run) verifies that the tag matches the POM version, downloads and SHA-256-verifies all five native binaries, runs the Linux native tests, deploys signed artifacts to Maven Central with `-Possrh` and creates a GitHub Release after publishing succeeds.
 
 ## License
 
-Licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for attribution of the vendored LiveKit FFI protocol schemas and prebuilt `livekit-ffi` v0.18.0 native libraries from `livekit/rust-sdks` (Copyright LiveKit, Inc., Apache License 2.0).
+Licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for attribution of the vendored LiveKit FFI protocol schemas and prebuilt `livekit-ffi` v0.20.0 native libraries from `livekit/rust-sdks` (Copyright LiveKit, Inc., Apache License 2.0).

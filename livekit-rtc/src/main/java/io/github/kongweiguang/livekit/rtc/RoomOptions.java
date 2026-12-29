@@ -12,7 +12,7 @@ import java.util.Objects;
  *
  * <p>Defaults mirror the Python SDK: automatic subscription enabled, dynacast
  * disabled, and every native default (RTC configuration, connect timeout,
- * single peer connection, data stream limits) left unset.
+ * single peer connection, data stream limits, FlexFEC) left unset.
  *
  * <p>This is intentionally a final value class with a fluent builder rather
  * than a record so new typed option groups can be added without breaking
@@ -29,6 +29,7 @@ public final class RoomOptions {
     private final Boolean singlePeerConnection;
     private final DataStreamOptions dataStreamOptions;
     private final E2EEOptions encryption;
+    private final Boolean flexFec;
 
     private RoomOptions(Builder builder) {
         this.autoSubscribe = builder.autoSubscribe;
@@ -38,6 +39,7 @@ public final class RoomOptions {
         this.singlePeerConnection = builder.singlePeerConnection;
         this.dataStreamOptions = builder.dataStreamOptions;
         this.encryption = builder.encryption;
+        this.flexFec = builder.flexFec;
     }
 
     /** Returns the immutable default options instance. */
@@ -78,6 +80,14 @@ public final class RoomOptions {
         return encryption;
     }
 
+    /**
+     * Whether FlexFEC is negotiated for video tracks, or {@code null} to use
+     * the native SDK default ({@code true}).
+     */
+    public Boolean flexFec() {
+        return flexFec;
+    }
+
     @Override
     public boolean equals(Object other) {
         if (this == other) {
@@ -92,7 +102,8 @@ public final class RoomOptions {
                 && Objects.equals(connectTimeout, that.connectTimeout)
                 && Objects.equals(singlePeerConnection, that.singlePeerConnection)
                 && Objects.equals(dataStreamOptions, that.dataStreamOptions)
-                && Objects.equals(encryption, that.encryption);
+                && Objects.equals(encryption, that.encryption)
+                && Objects.equals(flexFec, that.flexFec);
     }
 
     @Override
@@ -104,7 +115,8 @@ public final class RoomOptions {
                 connectTimeout,
                 singlePeerConnection,
                 dataStreamOptions,
-                encryption);
+                encryption,
+                flexFec);
     }
 
     @Override
@@ -116,6 +128,7 @@ public final class RoomOptions {
                 + ", singlePeerConnection=" + singlePeerConnection
                 + ", dataStreamOptions=" + dataStreamOptions
                 + ", encryption=" + encryption
+                + ", flexFec=" + flexFec
                 + '}';
     }
 
@@ -129,6 +142,7 @@ public final class RoomOptions {
         private Boolean singlePeerConnection;
         private DataStreamOptions dataStreamOptions;
         private E2EEOptions encryption;
+        private Boolean flexFec;
 
         private Builder() {
         }
@@ -182,6 +196,16 @@ public final class RoomOptions {
         /** Configures end-to-end encryption for the room connection. */
         public Builder encryption(E2EEOptions encryption) {
             this.encryption = encryption;
+            return this;
+        }
+
+        /**
+         * Controls whether FlexFEC is negotiated for published and subscribed
+         * video tracks. {@code null} leaves the native FFI default ({@code true})
+         * in place; pass {@code false} to opt out.
+         */
+        public Builder flexFec(Boolean flexFec) {
+            this.flexFec = flexFec;
             return this;
         }
 

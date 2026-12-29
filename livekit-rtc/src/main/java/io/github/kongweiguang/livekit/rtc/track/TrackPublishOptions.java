@@ -33,6 +33,7 @@ public final class TrackPublishOptions {
     private final String scalabilityMode;
     private final VideoEncoderBackend videoEncoder;
     private final DegradationPreference degradationPreference;
+    private final FecProtection fec;
 
     private TrackPublishOptions(Builder builder) {
         this.videoEncoding = builder.videoEncoding;
@@ -48,6 +49,7 @@ public final class TrackPublishOptions {
         this.scalabilityMode = builder.scalabilityMode;
         this.videoEncoder = builder.videoEncoder;
         this.degradationPreference = builder.degradationPreference;
+        this.fec = builder.fec;
     }
 
     /** Shared immutable default publish options. */
@@ -111,6 +113,15 @@ public final class TrackPublishOptions {
         return degradationPreference;
     }
 
+    /**
+     * Proactive FlexFEC protection policy for a published video track, or
+     * {@code null} to use the native default (adaptive when the room enables
+     * FlexFEC).
+     */
+    public FecProtection fec() {
+        return fec;
+    }
+
     /** Fluent builder for {@link TrackPublishOptions}. */
     public static final class Builder {
 
@@ -127,6 +138,7 @@ public final class TrackPublishOptions {
         private String scalabilityMode = "";
         private VideoEncoderBackend videoEncoder = VideoEncoderBackend.AUTO;
         private DegradationPreference degradationPreference = DegradationPreference.BALANCED;
+        private FecProtection fec;
 
         private Builder() {
         }
@@ -201,6 +213,16 @@ public final class TrackPublishOptions {
         public Builder degradationPreference(DegradationPreference degradationPreference) {
             this.degradationPreference =
                     Objects.requireNonNull(degradationPreference, "degradationPreference");
+            return this;
+        }
+
+        /**
+         * Configures proactive FlexFEC protection for a published video track.
+         * {@code null} leaves the native default in place. Ignored when the
+         * room disables FlexFEC via {@code RoomOptions.builder().flexFec(false)}.
+         */
+        public Builder fec(FecProtection fec) {
+            this.fec = fec;
             return this;
         }
 

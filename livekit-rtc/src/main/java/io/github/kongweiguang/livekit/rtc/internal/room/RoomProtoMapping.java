@@ -72,6 +72,9 @@ public final class RoomProtoMapping {
         if (encryption != null) {
             builder.setEncryption(toProto(encryption));
         }
+        if (options.flexFec() != null) {
+            builder.setFlexFec(options.flexFec());
+        }
         return builder.buildPartial();
     }
 

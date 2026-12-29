@@ -47,7 +47,7 @@ public final class NativeLoader {
 
     static final String LIB_PATH_PROPERTY = "livekit.ffi.path";
     static final String LIB_PATH_ENV = "LIVEKIT_LIB_PATH";
-    static final String FFI_VERSION = "0.18.0";
+    static final String FFI_VERSION = "0.20.0";
     static final String RESOURCE_ROOT = "META-INF/livekit-ffi";
     static final String CACHE_DIRECTORY = "livekit-ffi-cache";
     static final List<String> SUPPORTED_CLASSIFIERS = List.of(

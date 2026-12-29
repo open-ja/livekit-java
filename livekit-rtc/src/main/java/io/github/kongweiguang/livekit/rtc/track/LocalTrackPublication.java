@@ -5,6 +5,8 @@ package io.github.kongweiguang.livekit.rtc.track;
 
 import io.github.kongweiguang.livekit.rtc.Room;
 import io.github.kongweiguang.livekit.rtc.internal.room.DomainInternals;
+import io.github.kongweiguang.livekit.rtc.internal.room.TrackOperations;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
@@ -56,6 +58,19 @@ public final class LocalTrackPublication extends TrackPublication {
     public LocalTrack track() {
         Track current = super.track();
         return current == null ? null : (LocalTrack) current;
+    }
+
+    /**
+     * Changes proactive FlexFEC protection sent for this published video track
+     * without renegotiation.
+     *
+     * <p>The setting is preserved across republishing after a full reconnect.
+     * It has no effect on audio tracks, simulcast tracks, or when the room
+     * disables FlexFEC via {@code RoomOptions.builder().flexFec(false)}.
+     */
+    public void setFecProtection(FecProtection protection) {
+        Objects.requireNonNull(protection, "protection");
+        TrackOperations.setLocalTrackFecProtection(runtimeInternal(), this, protection);
     }
 
     /**

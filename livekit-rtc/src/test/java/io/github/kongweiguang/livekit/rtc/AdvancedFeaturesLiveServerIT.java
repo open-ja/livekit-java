@@ -196,6 +196,7 @@ class AdvancedFeaturesLiveServerIT {
             assertThat(receivedFrame).as("received data track frame").isPresent();
             assertThat(receivedFrame.get().payload()).isEqualTo(payload);
             assertThat(receivedFrame.get().userTimestamp()).isEqualTo(42L);
+            assertThat(localDataTrack.hasSubscribers()).isTrue();
             dataStream.close();
             dataStream = null;
             localDataTrack.unpublish();

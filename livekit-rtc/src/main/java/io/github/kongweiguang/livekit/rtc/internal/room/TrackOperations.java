@@ -3,14 +3,19 @@
  */
 package io.github.kongweiguang.livekit.rtc.internal.room;
 
+import io.github.kongweiguang.livekit.rtc.FfiException;
 import io.github.kongweiguang.livekit.rtc.internal.proto.EnableRemoteTrackPublicationRequest;
 import io.github.kongweiguang.livekit.rtc.internal.proto.FfiRequest;
 import io.github.kongweiguang.livekit.rtc.internal.proto.FfiResponse;
 import io.github.kongweiguang.livekit.rtc.internal.proto.LocalTrackMuteRequest;
+import io.github.kongweiguang.livekit.rtc.internal.proto.SetLocalTrackPublicationFecProtectionRequest;
+import io.github.kongweiguang.livekit.rtc.internal.proto.SetRemoteTrackPublicationFecProtectionRequest;
 import io.github.kongweiguang.livekit.rtc.internal.proto.SetRemoteTrackPublicationQualityRequest;
 import io.github.kongweiguang.livekit.rtc.internal.proto.SetSubscribedRequest;
 import io.github.kongweiguang.livekit.rtc.internal.runtime.FfiRuntime;
+import io.github.kongweiguang.livekit.rtc.track.FecProtection;
 import io.github.kongweiguang.livekit.rtc.track.LocalTrack;
+import io.github.kongweiguang.livekit.rtc.track.LocalTrackPublication;
 import io.github.kongweiguang.livekit.rtc.track.RemoteTrackPublication;
 import io.github.kongweiguang.livekit.rtc.track.VideoQuality;
 
@@ -72,6 +77,41 @@ public final class TrackOperations {
                                 SetRemoteTrackPublicationQualityRequest.newBuilder()
                                         .setTrackPublicationHandle(handleId)
                                         .setQuality(DomainProtoMapping.toProto(quality))
+                                        .buildPartial())
+                        .buildPartial()));
+    }
+
+    /** Updates FlexFEC protection on a published local video track without renegotiation. */
+    public static void setLocalTrackFecProtection(
+            FfiRuntime runtime, LocalTrackPublication publication, FecProtection protection) {
+        FfiResponse response = DomainInternals.withPublicationHandle(publication, handleId ->
+                runtime.sendRequest(FfiRequest.newBuilder()
+                        .setSetLocalTrackPublicationFecProtection(
+                                SetLocalTrackPublicationFecProtectionRequest.newBuilder()
+                                        .setTrackPublicationHandle(handleId)
+                                        .setProtection(DomainProtoMapping.toProto(protection))
+                                        .buildPartial())
+                        .buildPartial()));
+        if (response != null
+                && response.hasSetLocalTrackPublicationFecProtection()
+                && response.getSetLocalTrackPublicationFecProtection().hasError()) {
+            String error = response.getSetLocalTrackPublicationFecProtection().getError();
+            if (!error.isBlank()) {
+                throw new FfiException("Failed to set local track FEC protection (sid="
+                        + publication.sid() + "): " + error);
+            }
+        }
+    }
+
+    /** Updates FlexFEC repair requests for a remote video track without renegotiation. */
+    public static void setRemoteTrackFecProtection(
+            FfiRuntime runtime, RemoteTrackPublication publication, FecProtection protection) {
+        DomainInternals.withPublicationHandle(publication, handleId ->
+                runtime.sendRequest(FfiRequest.newBuilder()
+                        .setSetRemoteTrackPublicationFecProtection(
+                                SetRemoteTrackPublicationFecProtectionRequest.newBuilder()
+                                        .setTrackPublicationHandle(handleId)
+                                        .setProtection(DomainProtoMapping.toProto(protection))
                                         .buildPartial())
                         .buildPartial()));
     }

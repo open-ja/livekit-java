@@ -10,7 +10,7 @@ import com.sun.jna.ptr.PointerByReference;
 
 /**
  * Direct JNA mirror of the four C entry points exported by {@code livekit-ffi}
- * (upstream {@code rust-sdks/livekit-ffi/src/room_apis/cabi.rs} v0.18.0).
+ * (upstream {@code rust-sdks/livekit-ffi/src/room_apis/cabi.rs}).
  *
  * <p>ABI notes:
  * <ul>

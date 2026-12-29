@@ -32,10 +32,32 @@ import org.junit.jupiter.api.io.TempDir;
 
 class NativeLoaderTest {
 
-    private static final String VERSION = "0.18.0";
+    private static final String VERSION = NativeLoader.FFI_VERSION;
 
     @TempDir
     Path tempDir;
+
+    @Test
+    void ffiVersionMatchesManifestSingleSourceOfTruth() throws Exception {
+        Path current = Path.of("").toAbsolutePath();
+        Path manifestPath = null;
+        while (current != null) {
+            Path candidate = current.resolve("ffi-manifest.properties");
+            if (Files.isRegularFile(candidate)) {
+                manifestPath = candidate;
+                break;
+            }
+            current = current.getParent();
+        }
+        assertThat(manifestPath).as("ffi-manifest.properties").isNotNull();
+        java.util.Properties manifest = new java.util.Properties();
+        try (java.io.Reader reader = Files.newBufferedReader(manifestPath, StandardCharsets.UTF_8)) {
+            manifest.load(reader);
+        }
+        assertThat(NativeLoader.FFI_VERSION)
+                .as("NativeLoader.FFI_VERSION must match ffi-manifest.properties livekit.ffi.version")
+                .isEqualTo(manifest.getProperty("livekit.ffi.version"));
+    }
 
     @Test
     void mapsAllManifestPlatformsToExpectedClassifiers() {

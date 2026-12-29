@@ -228,7 +228,7 @@ public final class VideoFrameCodec {
                     io.github.kongweiguang.livekit.rtc.internal.proto.EncodedFrameType
                             .ENCODED_FRAME_DELTA;
             case EMPTY, UNKNOWN -> throw new IllegalArgumentException(
-                    "encoded frame type " + type + " is not supported by livekit-ffi 0.18.0");
+                    "encoded frame type " + type + " is not supported by livekit-ffi");
         };
     }
 

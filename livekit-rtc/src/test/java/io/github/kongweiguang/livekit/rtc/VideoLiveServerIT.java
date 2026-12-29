@@ -9,6 +9,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import io.github.kongweiguang.livekit.rtc.participant.RemoteParticipant;
+import io.github.kongweiguang.livekit.rtc.track.FecProtection;
+import io.github.kongweiguang.livekit.rtc.track.FecProtectionLevel;
 import io.github.kongweiguang.livekit.rtc.track.LocalTrackPublication;
 import io.github.kongweiguang.livekit.rtc.track.LocalVideoTrack;
 import io.github.kongweiguang.livekit.rtc.track.RemoteTrack;
@@ -83,6 +85,7 @@ class VideoLiveServerIT {
             LiveKitRtc.setPanicHandler(error -> panic.compareAndSet(null, error));
 
             AtomicReference<VideoStream> streamRef = new AtomicReference<>();
+            AtomicReference<RemoteTrackPublication> remotePubRef = new AtomicReference<>();
             AtomicReference<Throwable> streamOpenError = new AtomicReference<>();
             CountDownLatch subscribedStreamReady = new CountDownLatch(1);
             subscriber.addListener(new RoomListener() {
@@ -93,6 +96,7 @@ class VideoLiveServerIT {
                         RemoteTrackPublication publication,
                         RemoteParticipant participant) {
                     if (track instanceof RemoteVideoTrack videoTrack) {
+                        remotePubRef.set(publication);
                         try {
                             VideoStream opened = VideoStream.fromTrack(
                                     videoTrack,
@@ -119,6 +123,7 @@ class VideoLiveServerIT {
                             .source(TrackSource.CAMERA)
                             .videoCodec(VideoCodec.VP8)
                             .simulcast(false)
+                            .fec(FecProtection.adaptive())
                             .build())
                     .get(20, TimeUnit.SECONDS);
             assertThat(subscribedStreamReady.await(20, TimeUnit.SECONDS)).isTrue();
@@ -128,6 +133,9 @@ class VideoLiveServerIT {
             }
             stream = Objects.requireNonNull(streamRef.get(), "subscriber video stream");
             publication.waitForSubscription().get(20, TimeUnit.SECONDS);
+            publication.setFecProtection(FecProtection.minimum(FecProtectionLevel.LOW));
+            Objects.requireNonNull(remotePubRef.get(), "remote video publication")
+                    .setFecProtection(FecProtection.adaptive());
 
             VideoSource publisherSource = source;
             byte[] greenRgba = solidRgba(WIDTH, HEIGHT, 0, 255, 0, 255);

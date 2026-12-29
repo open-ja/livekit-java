@@ -43,9 +43,9 @@ jobs:
         run: |
           set -euo pipefail
           ./scripts/download-ffi.sh --stage
-          ffi_lib="$(find .ffi-cache/0.18.0 -maxdepth 2 -type f \( -name 'liblivekit_ffi.so' -o -name 'liblivekit_ffi.dylib' \) | head -n 1)"
+          ffi_lib="$(find livekit-rtc-natives/staging -maxdepth 2 -type f \( -name 'liblivekit_ffi.so' -o -name 'liblivekit_ffi.dylib' \) | head -n 1)"
           if [ -z "${ffi_lib}" ]; then
-            echo "Native library not found under .ffi-cache/0.18.0" >&2
+            echo "Native library not found under livekit-rtc-natives/staging" >&2
             exit 1
           fi
           echo "FFI_LIB=$PWD/${ffi_lib}" >> "$GITHUB_ENV"
@@ -55,8 +55,8 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/download-ffi.ps1 -Stage
-          $lib = Get-ChildItem -Path .ffi-cache/0.18.0 -Recurse -File -Filter livekit_ffi.dll | Select-Object -First 1
-          if ($null -eq $lib) { throw 'Native library not found under .ffi-cache/0.18.0' }
+          $lib = Get-ChildItem -Path livekit-rtc-natives/staging -Recurse -File -Filter livekit_ffi.dll | Select-Object -First 1
+          if ($null -eq $lib) { throw 'Native library not found under livekit-rtc-natives/staging' }
           "FFI_LIB=$($lib.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Run unit tests and native ITs (Linux/macOS)

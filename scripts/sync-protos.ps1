@@ -70,7 +70,17 @@ foreach ($protoName in $protoFiles) {
     }
     if ($null -eq $rawContent) {
         $url = "https://raw.githubusercontent.com/livekit/rust-sdks/$commit/livekit-ffi/protocol/$protoName"
-        $rawContent = (Invoke-WebRequest -Uri $url -UseBasicParsing).Content
+        # Decode raw bytes explicitly as UTF-8 so Windows PowerShell 5.1 does not
+        # fall back to ISO-8859-1/system codepage and corrupt UTF-8 comments.
+        $response = Invoke-WebRequest -Uri $url -UseBasicParsing
+        $ms = New-Object System.IO.MemoryStream
+        try {
+            $response.RawContentStream.Position = 0
+            $response.RawContentStream.CopyTo($ms)
+            $rawContent = [Text.Encoding]::UTF8.GetString($ms.ToArray())
+        } finally {
+            $ms.Dispose()
+        }
     }
 
     if ($rawContent -notmatch 'package livekit\.proto;') {

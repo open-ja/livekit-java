@@ -686,7 +686,10 @@ public final class DataTrackStream implements AutoCloseable, Iterable<DataTrackF
                 return this;
             }
 
-            /** Java-side bounded queue capacity; {@code 0} means unbounded. */
+            /**
+             * Java-side bounded queue capacity; {@code 0} uses
+             * {@link Options#DEFAULT_CAPACITY}.
+             */
             public Builder capacity(int capacity) {
                 if (capacity < 0) {
                     throw new IllegalArgumentException(
