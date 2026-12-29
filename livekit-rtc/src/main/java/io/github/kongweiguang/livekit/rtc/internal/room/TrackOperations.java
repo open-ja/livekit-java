@@ -92,9 +92,12 @@ public final class TrackOperations {
                                         .setProtection(DomainProtoMapping.toProto(protection))
                                         .buildPartial())
                         .buildPartial()));
-        if (response != null
-                && response.hasSetLocalTrackPublicationFecProtection()
-                && response.getSetLocalTrackPublicationFecProtection().hasError()) {
+        if (response == null || !response.hasSetLocalTrackPublicationFecProtection()) {
+            throw new FfiException(
+                    "SetLocalTrackPublicationFecProtectionResponse was missing from FFI response"
+                            + " (sid=" + publication.sid() + ")");
+        }
+        if (response.getSetLocalTrackPublicationFecProtection().hasError()) {
             String error = response.getSetLocalTrackPublicationFecProtection().getError();
             if (!error.isBlank()) {
                 throw new FfiException("Failed to set local track FEC protection (sid="

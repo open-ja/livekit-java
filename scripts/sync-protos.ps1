@@ -51,10 +51,11 @@ $manifest = Read-Manifest -Path $ManifestPath
 $commit = Get-ManifestValue -Manifest $manifest -Key 'rust.sdks.commit'
 $javaPackage = Get-ManifestValue -Manifest $manifest -Key 'proto.java.package'
 $javaMultipleFiles = (Get-ManifestValue -Manifest $manifest -Key 'proto.java.multiple.files') -eq 'true'
+$outerClassSuffix = Get-ManifestValue -Manifest $manifest -Key 'proto.java.outer.class.suffix'
 $protoFiles = (Get-ManifestValue -Manifest $manifest -Key 'proto.files').Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }
 
-if (@($protoFiles).Count -ne 14) {
-    throw "Expected 14 proto files in manifest, got $(@($protoFiles).Count)."
+if (@($protoFiles).Count -eq 0) {
+    throw 'Manifest property proto.files is empty.'
 }
 New-Item -ItemType Directory -Force -Path $protoDir | Out-Null
 
@@ -63,9 +64,21 @@ foreach ($protoName in $protoFiles) {
     $rawContent = $null
     if ($null -ne $gh) {
         $apiPath = "repos/livekit/rust-sdks/contents/livekit-ffi/protocol/${protoName}?ref=${commit}"
-        $base64 = & $gh.Source api $apiPath --jq '.content'
-        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($base64)) {
-            $rawContent = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(($base64 -replace '\s', '')))
+        try {
+            $previousErrorAction = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+                $ghLines = & $gh.Source api $apiPath --jq '.content' 2>$null
+                $ghExitCode = $LASTEXITCODE
+            } finally {
+                $ErrorActionPreference = $previousErrorAction
+            }
+            $base64 = (($ghLines -join '') -replace '\s', '')
+            if ($ghExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($base64)) {
+                $rawContent = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($base64))
+            }
+        } catch {
+            Write-Warning "gh api failed for $protoName, falling back to HTTP: $($_.Exception.Message)"
         }
     }
     if ($null -eq $rawContent) {
@@ -97,7 +110,7 @@ foreach ($protoName in $protoFiles) {
     $baseName = [IO.Path]::GetFileNameWithoutExtension($protoName)
     $outerClassName = ((($baseName -split '_') | ForEach-Object {
         if ($_.Length -gt 0) { $_.Substring(0, 1).ToUpperInvariant() + $_.Substring(1) }
-    }) -join '') + (Get-ManifestValue -Manifest $manifest -Key 'proto.java.outer.class.suffix')
+    }) -join '') + $outerClassSuffix
     $blockLines = @(
         '// livekit-java localization: keep generated Java classes inside the SDK; the protobuf wire format is unchanged.',
         "option java_package = `"$javaPackage`";"

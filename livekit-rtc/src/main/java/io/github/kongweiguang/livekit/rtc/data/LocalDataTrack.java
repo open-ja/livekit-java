@@ -66,13 +66,21 @@ public final class LocalDataTrack implements AutoCloseable {
         if (closed.get()) {
             return false;
         }
-        FfiResponse response = handle.withBorrow(handleId -> runtime.sendRequest(
-                FfiRequest.newBuilder()
-                        .setLocalDataTrackIsPublished(LocalDataTrackIsPublishedRequest
-                                .newBuilder()
-                                .setTrackHandle(handleId)
-                                .buildPartial())
-                        .buildPartial()));
+        FfiResponse response;
+        try {
+            response = handle.withBorrow(handleId -> runtime.sendRequest(
+                    FfiRequest.newBuilder()
+                            .setLocalDataTrackIsPublished(LocalDataTrackIsPublishedRequest
+                                    .newBuilder()
+                                    .setTrackHandle(handleId)
+                                    .buildPartial())
+                            .buildPartial()));
+        } catch (IllegalStateException e) {
+            if (closed.get()) {
+                return false;
+            }
+            throw e;
+        }
         if (response == null || !response.hasLocalDataTrackIsPublished()) {
             throw new LiveKitException(
                     "LocalDataTrackIsPublishedResponse was missing from FFI response");
@@ -92,13 +100,21 @@ public final class LocalDataTrack implements AutoCloseable {
         if (closed.get()) {
             return false;
         }
-        FfiResponse response = handle.withBorrow(handleId -> runtime.sendRequest(
-                FfiRequest.newBuilder()
-                        .setLocalDataTrackHasSubscribers(LocalDataTrackHasSubscribersRequest
-                                .newBuilder()
-                                .setTrackHandle(handleId)
-                                .buildPartial())
-                        .buildPartial()));
+        FfiResponse response;
+        try {
+            response = handle.withBorrow(handleId -> runtime.sendRequest(
+                    FfiRequest.newBuilder()
+                            .setLocalDataTrackHasSubscribers(LocalDataTrackHasSubscribersRequest
+                                    .newBuilder()
+                                    .setTrackHandle(handleId)
+                                    .buildPartial())
+                            .buildPartial()));
+        } catch (IllegalStateException e) {
+            if (closed.get()) {
+                return false;
+            }
+            throw e;
+        }
         if (response == null || !response.hasLocalDataTrackHasSubscribers()) {
             throw new LiveKitException(
                     "LocalDataTrackHasSubscribersResponse was missing from FFI response");
@@ -157,12 +173,20 @@ public final class LocalDataTrack implements AutoCloseable {
         if (closed.get()) {
             return;
         }
-        FfiResponse response = handle.withBorrow(handleId -> runtime.sendRequest(
-                FfiRequest.newBuilder()
-                        .setLocalDataTrackUnpublish(LocalDataTrackUnpublishRequest.newBuilder()
-                                .setTrackHandle(handleId)
-                                .buildPartial())
-                        .buildPartial()));
+        FfiResponse response;
+        try {
+            response = handle.withBorrow(handleId -> runtime.sendRequest(
+                    FfiRequest.newBuilder()
+                            .setLocalDataTrackUnpublish(LocalDataTrackUnpublishRequest.newBuilder()
+                                    .setTrackHandle(handleId)
+                                    .buildPartial())
+                            .buildPartial()));
+        } catch (IllegalStateException e) {
+            if (closed.get()) {
+                return;
+            }
+            throw e;
+        }
         if (response == null || !response.hasLocalDataTrackUnpublish()) {
             throw new LiveKitException(
                     "LocalDataTrackUnpublishResponse was missing from FFI response");

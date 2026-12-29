@@ -139,7 +139,6 @@ public final class FfiRuntime {
     private final Object mediaStreamLock = new Object();
     private int activeMediaOpens;
     private final Map<Long, ArrayDeque<FfiEvent>> stagedMediaEvents = new HashMap<>();
-    private final CompletableFuture<Void> shutdownDone = new CompletableFuture<>();
     private final AtomicBoolean failureCleanupDone = new AtomicBoolean();
     private final AtomicBoolean transportDisposed = new AtomicBoolean();
 
@@ -1165,7 +1164,6 @@ public final class FfiRuntime {
                 case NEW -> {
                     if (state.compareAndSet(RuntimeState.NEW, RuntimeState.CLOSED)) {
                         applicationExecutor.shutdown();
-                        shutdownDone.complete(null);
                         return;
                     }
                 }
@@ -1175,8 +1173,6 @@ public final class FfiRuntime {
                             performGracefulShutdown();
                         } catch (Throwable t) {
                             LOGGER.error("Unexpected failure during FFI runtime shutdown", t);
-                        } finally {
-                            shutdownDone.complete(null);
                         }
                         return;
                     }
@@ -1185,7 +1181,6 @@ public final class FfiRuntime {
                     return;
                 }
                 case CLOSED -> {
-                    shutdownDone.complete(null);
                     return;
                 }
                 case FAILED -> {
@@ -1196,7 +1191,6 @@ public final class FfiRuntime {
                             LOGGER.error("Unexpected failure during FFI runtime failure cleanup", t);
                         }
                     }
-                    shutdownDone.complete(null);
                     return;
                 }
             }
@@ -1384,7 +1378,7 @@ public final class FfiRuntime {
         RoomEvent roomEvent = event.getRoomEvent();
         long roomHandle = roomEvent.getRoomHandle();
         RoomRegistration registration = roomRegistrations.get(roomHandle);
-        if (registration == null || roomRegistrations.get(roomHandle) != registration) {
+        if (registration == null) {
             OwnedHandleExtractor.dropEventHandles(event, transport);
             return;
         }

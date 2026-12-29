@@ -9,13 +9,14 @@ import java.util.Objects;
  * Immutable FlexFEC protection policy for a published or subscribed video track.
  *
  * <p>{@code level} is used by {@link FecProtectionMode#FIXED} and
- * {@link FecProtectionMode#MINIMUM} and ignored by {@link FecProtectionMode#DISABLED}
- * and {@link FecProtectionMode#ADAPTIVE}. Passing {@code null} for {@code level}
- * normalizes to {@link FecProtectionLevel#UNSPECIFIED} so callers never observe
- * a null enum component.
+ * {@link FecProtectionMode#MINIMUM}. For {@link FecProtectionMode#DISABLED} and
+ * {@link FecProtectionMode#ADAPTIVE} (or when {@code level} is {@code null}),
+ * {@code level} is normalized to {@link FecProtectionLevel#UNSPECIFIED} so
+ * semantically identical policies are always equal.
  *
  * @param mode protection mode (required)
- * @param level protection level preset (defaults to {@link FecProtectionLevel#UNSPECIFIED})
+ * @param level protection level preset (normalized to {@link FecProtectionLevel#UNSPECIFIED}
+ *     when {@code null} or when ignored by {@code mode})
  */
 public record FecProtection(FecProtectionMode mode, FecProtectionLevel level) {
 
@@ -23,10 +24,18 @@ public record FecProtection(FecProtectionMode mode, FecProtectionLevel level) {
             new FecProtection(FecProtectionMode.DISABLED, FecProtectionLevel.UNSPECIFIED);
     private static final FecProtection ADAPTIVE =
             new FecProtection(FecProtectionMode.ADAPTIVE, FecProtectionLevel.UNSPECIFIED);
+    private static final FecProtection FIXED_DEFAULT =
+            new FecProtection(FecProtectionMode.FIXED, FecProtectionLevel.UNSPECIFIED);
+    private static final FecProtection MINIMUM_DEFAULT =
+            new FecProtection(FecProtectionMode.MINIMUM, FecProtectionLevel.UNSPECIFIED);
 
     public FecProtection {
         Objects.requireNonNull(mode, "mode");
-        level = level == null ? FecProtectionLevel.UNSPECIFIED : level;
+        if (level == null
+                || mode == FecProtectionMode.DISABLED
+                || mode == FecProtectionMode.ADAPTIVE) {
+            level = FecProtectionLevel.UNSPECIFIED;
+        }
     }
 
     /** Disables proactive FlexFEC protection. */
@@ -41,22 +50,27 @@ public record FecProtection(FecProtectionMode mode, FecProtectionLevel level) {
 
     /** Enables fixed FlexFEC protection at the native SDK default level. */
     public static FecProtection fixed() {
-        return new FecProtection(FecProtectionMode.FIXED, FecProtectionLevel.UNSPECIFIED);
+        return FIXED_DEFAULT;
     }
 
     /** Enables fixed FlexFEC protection at the specified {@code level}. */
     public static FecProtection fixed(FecProtectionLevel level) {
-        return new FecProtection(FecProtectionMode.FIXED, Objects.requireNonNull(level, "level"));
+        Objects.requireNonNull(level, "level");
+        return level == FecProtectionLevel.UNSPECIFIED
+                ? FIXED_DEFAULT
+                : new FecProtection(FecProtectionMode.FIXED, level);
     }
 
     /** Enables adaptive FlexFEC protection with a minimum floor at the native default level. */
     public static FecProtection minimum() {
-        return new FecProtection(FecProtectionMode.MINIMUM, FecProtectionLevel.UNSPECIFIED);
+        return MINIMUM_DEFAULT;
     }
 
     /** Enables adaptive FlexFEC protection with a minimum floor at the specified {@code level}. */
     public static FecProtection minimum(FecProtectionLevel level) {
-        return new FecProtection(
-                FecProtectionMode.MINIMUM, Objects.requireNonNull(level, "level"));
+        Objects.requireNonNull(level, "level");
+        return level == FecProtectionLevel.UNSPECIFIED
+                ? MINIMUM_DEFAULT
+                : new FecProtection(FecProtectionMode.MINIMUM, level);
     }
 }

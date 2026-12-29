@@ -182,11 +182,11 @@ Remote mic → AudioStream → SpeechTurnDetector → TurnProcessor (echo defaul
 | --- | --- |
 | **Room, Participants & Tracks** | `Room` public connection states (`DISCONNECTED`, `CONNECTED`, `RECONNECTING`, `UNKNOWN`), `LocalParticipant` / `RemoteParticipant`, track publications and subscriptions, metadata/name updates and lifecycle listeners. |
 | **Realtime Audio** | 48 kHz PCM capture/playout with `AudioSource` and `AudioStream`, `LocalAudioTrack` / `RemoteAudioTrack`, `AudioFrame` WAV export, `AudioResampler`, `AudioMixer`, `AudioFilter`, `FrameProcessor` and native APM. |
-| **Realtime Video** | RGBA/BGRA/I420 `VideoFrame` capture with `VideoSource`, `LocalVideoTrack` / `RemoteVideoTrack`, `VideoStream`, `EncodedVideoSource`, pixel-layout conversion and `AVSynchronizer`. |
+| **Realtime Video** | RGBA/BGRA/I420 `VideoFrame` capture with `VideoSource`, `LocalVideoTrack` / `RemoteVideoTrack`, `VideoStream`, `EncodedVideoSource`, pixel-layout conversion, `AVSynchronizer`, and adaptive/fixed FlexFEC controls (`RoomOptions.flexFec`, `TrackPublishOptions.fec`, `setFecProtection`). |
 | **Data Packets & Data Streams** | Reliable/lossy `DataPacket` messaging, one-shot and incremental `TextStreamWriter` / `ByteStreamWriter`, topic handlers and file streaming. |
 | **Bidirectional RPC** | Sync and async RPC method handlers, outgoing interceptors, `RpcError` propagation and per-call timeouts. |
 | **E2EE** | `E2EEOptions`, `KeyProvider` shared-key management, ratcheting and key export/import. |
-| **DataTrack** | `LocalDataTrack` / `RemoteDataTrack` publishing, subscriptions and `DataTrackStream` frame consumption. |
+| **DataTrack** | `LocalDataTrack` / `RemoteDataTrack` publishing, dynacast subscriber visibility (`hasSubscribers()`), subscriptions and `DataTrackStream` frame consumption. |
 | **APM & RTC Stats** | Native echo cancellation, noise suppression and gain control; session-wide and per-track `RtcStats` reports. |
 | **Native Packaging** | Five independently classified `livekit-rtc-natives` JARs (Windows, Linux x64/arm64, macOS x64/arm64) with atomic classpath extraction. |
 

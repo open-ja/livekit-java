@@ -96,8 +96,14 @@ public final class RemoteTrackPublication extends TrackPublication {
      * Requests FlexFEC repair packets from the SFU for this remote video track
      * without renegotiation.
      *
-     * <p>The requested protection is preserved across resubscriptions and full
-     * reconnects.
+     * <p>May be called before the track is subscribed; the requested protection
+     * is preserved across resubscriptions and full reconnects. It has no effect
+     * on audio tracks or when the room disables FlexFEC via
+     * {@code RoomOptions.builder().flexFec(false)}.
+     *
+     * @throws NullPointerException if {@code protection} is {@code null}
+     * @throws IllegalStateException if this publication has been unpublished or
+     *     the room has been closed
      */
     public void setFecProtection(FecProtection protection) {
         Objects.requireNonNull(protection, "protection");

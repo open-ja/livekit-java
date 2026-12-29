@@ -380,6 +380,11 @@ class RoomParticipantsAndTracksTest {
                 .hasMessageContaining("pub-cam")
                 .hasMessageContaining("simulcast tracks do not support FlexFEC");
         fake.localFecProtectionError = null;
+
+        // Closed/unpublished publication throws IllegalStateException.
+        room.close();
+        assertThatThrownBy(() -> publication.setFecProtection(FecProtection.adaptive()))
+                .isInstanceOf(IllegalStateException.class);
     }
 
     @Test

@@ -265,8 +265,10 @@ public final class DomainProtoMapping {
                         .setSimulcast(options.simulcast())
                         .setSource(toProto(options.source()))
                         .setPreconnectBuffer(options.preconnectBuffer())
-                        .setVideoEncoder(toProto(options.videoEncoder()))
-                        .setDegradationPreference(toProto(options.degradationPreference()));
+                        .setVideoEncoder(toProto(options.videoEncoder()));
+        if (options.degradationPreference() != null) {
+            builder.setDegradationPreference(toProto(options.degradationPreference()));
+        }
         // Optional string fields must stay absent when unspecified: sending an
         // empty scalability_mode causes libwebrtc to apply an unsupported RTP
         // scalability mode and fail video publication.

@@ -67,6 +67,12 @@ public final class LocalTrackPublication extends TrackPublication {
      * <p>The setting is preserved across republishing after a full reconnect.
      * It has no effect on audio tracks, simulcast tracks, or when the room
      * disables FlexFEC via {@code RoomOptions.builder().flexFec(false)}.
+     *
+     * @throws NullPointerException if {@code protection} is {@code null}
+     * @throws IllegalStateException if this publication has been unpublished or
+     *     the room has been closed
+     * @throws io.github.kongweiguang.livekit.rtc.FfiException if the native SDK
+     *     rejects the protection update
      */
     public void setFecProtection(FecProtection protection) {
         Objects.requireNonNull(protection, "protection");

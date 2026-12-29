@@ -16,15 +16,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Upgraded `livekit-ffi` to v0.20.0** — updated `ffi-manifest.properties` (commit `3e9c6ef26537d11623a56729ffb56f42cccfe2a0`, all 5 prebuilt native asset SHA-256 digests, `python.sdk.version=1.4.0`), synced all 14 `.proto` definitions, updated `NativeLoader.FFI_VERSION` with a manifest-alignment unit test, and removed hardcoded FFI version paths from `.github/workflows/ci.yml`.
-- **Proto sync UTF-8 safety** — hardened `scripts/sync-protos.ps1` HTTP fallback to decode raw response bytes explicitly as UTF-8 on Windows PowerShell 5.1.
+- **Upgraded `livekit-ffi` to v0.20.0** — updated `ffi-manifest.properties` (commit `3e9c6ef26537d11623a56729ffb56f42cccfe2a0`, all 5 prebuilt native asset SHA-256 digests, `python.sdk.version=1.4.0`), synced all 14 `.proto` definitions, updated `NativeLoader.FFI_VERSION` with a manifest-alignment unit test, enabled JAR `Implementation-Version` manifest entries so `FfiRuntime` reports the packaged SDK version accurately, and removed hardcoded FFI version paths from `.github/workflows/ci.yml`.
+- **`TrackPublishOptions` value semantics & native default preservation** — `degradationPreference` now defaults to `null` (omitted on the wire so the native SDK applies source-aware camera/screenshare defaults instead of unconditionally overriding with `BALANCED`), and `TrackPublishOptions` now implements `equals`, `hashCode`, and `toString`.
+- **Proto sync UTF-8 safety** — hardened `scripts/sync-protos.ps1` with explicit UTF-8 decoding on the HTTP fallback, isolated `gh api` error handling, and manifest-driven proto counts.
 
 ### Fixed
 
-- **`AVSynchronizer` pacing & reset/clear races** — replaced interrupt-sensitive pacing waits with a `Condition`-based wakeable wait guarded by `generation` and `pacingEpoch`, preventing `clearQueue()` / `reset()` stalls, stale frame captures, and `afterProcess()` FPS/timeline corruption.
-- **`Room` connect cancellation & setup-failure teardown** — released `pendingConnect` immediately on caller cancel/timeout so immediate retries succeed, ensured setup failures before `ReadyForRoomEvent` still complete the readiness handshake and compensating disconnect, and eliminated the `onConnected`-without-`onDisconnected` cancellation race.
-- **`AudioMixer` & `AudioFrame` hardening** — replaced the shared round deadline with two-pass non-blocking drain plus per-stream fair timeout budgets, keyed streams by object identity to prevent value-equal `List` collisions, propagated thread interruption instead of dropping streams, and tightened `AudioFrame` sample-count bounds to prevent `pcmBytes()` / `toWavBytes()` integer overflow.
-- **`DataTrackStream.Options.Builder.capacity(int)` Javadoc** — corrected documentation to reflect that `0` uses the finite `DEFAULT_CAPACITY` (`64`).
+- **`AVSynchronizer` pacing & reset/clear races** — replaced interrupt-sensitive pacing waits with a `Condition`-based wakeable wait guarded by `generation` and `pacingEpoch`, preventing `clearQueue()` / `reset()` stalls, premature `waitForPlayout()` completion during in-flight `captureFrame`, stale frame captures, and `afterProcess()` FPS/timeline corruption.
+- **`Room` connect cancellation & setup-failure teardown** — released `pendingConnect` immediately on caller cancel/timeout so immediate retries succeed, moved `roomInfo` publication and post-commit notifications cleanly out of the pre-commit setup `try/catch`, ensured setup failures and re-entrant closes before `ReadyForRoomEvent` still complete the readiness handshake and compensating disconnect, and eliminated the `onConnected`-without-`onDisconnected` cancellation race.
+- **`AudioMixer` & `AudioFrame` hardening** — replaced the shared round deadline with two-pass non-blocking drain plus per-stream fair timeout budgets, keyed streams by object identity to prevent value-equal `List` collisions, ignored zero-sample frames for phantom silence/stall resets, propagated thread interruption instead of dropping streams, validated mixer block capacity upfront, and tightened `AudioFrame` sample-count bounds to prevent `pcmBytes()` / `toWavBytes()` integer overflow.
+- **`LocalDataTrack` concurrent-close safety & `DataTrackStream` Javadoc** — handled `IllegalStateException` from concurrent handle closure in `isPublished()` / `hasSubscribers()` / `unpublish()` and corrected `DataTrackStream.Options.Builder.capacity(int)` Javadoc to reflect that `0` uses `DEFAULT_CAPACITY` (`64`).
 
 ## [0.1.2] - 2026-12-18
 
