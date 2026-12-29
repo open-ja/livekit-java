@@ -2,7 +2,8 @@
 
 # livekit-java
 
-[![CI](https://github.com/kongweiguang/livekit-java/actions/workflows/ci.yml/badge.svg)](https://github.com/kongweiguang/livekit-java/actions/workflows/ci.yml)
+[![OpenJa](https://img.shields.io/badge/Community-OpenJa-06D6E8.svg)](https://github.com/open-ja)
+[![CI](https://github.com/open-ja/livekit-java/actions/workflows/ci.yml/badge.svg)](https://github.com/open-ja/livekit-java/actions/workflows/ci.yml)
 [![Maven Central](https://img.shields.io/maven-central/v/io.github.kongweiguang/livekit-rtc.svg?label=Maven%20Central)](https://central.sonatype.com/artifact/io.github.kongweiguang/livekit-rtc)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![JDK](https://img.shields.io/badge/JDK-21%2B-blue.svg)](#requirements)
@@ -638,6 +639,12 @@ The script stages the verified cached DLL into `livekit-rtc-natives/staging/wind
 
 - **CI** (`.github/workflows/ci.yml`) runs `mvn verify` with the pinned native `livekit-ffi` v0.20.0 library on Linux, Windows and macOS, including the native integration tests, plus the packaged-consumer smoke check on Linux and Windows.
 - **Release** (`v*` tag push or manual `workflow_dispatch` dry-run) verifies that the tag matches the POM version, downloads and SHA-256-verifies all five native binaries, runs the Linux native tests, deploys signed artifacts to Maven Central with `-Possrh` and creates a GitHub Release after publishing succeeds.
+
+## Related Projects (OpenJa)
+
+- **[OpenJa（「驾」）](https://github.com/open-ja)** — Pure Java 21 AI Agent & Realtime Voice open-source community.
+- **[livekit-agents-java](https://github.com/open-ja/livekit-agents-java)** — Minimal, vendor-neutral JDK 21 realtime voice workflow runtime (Silero VAD v5 + Smart Turn v3) built on `livekit-rtc`.
+- **[ja](https://github.com/open-ja/ja)** ([Docs](https://open-ja.github.io/ja-docs/)) — Minimal pure Java 21 backend AI Agent framework with dual-loop runtime, tree sessions, HITL approvals, MCP & Skills.
 
 ## License
 
