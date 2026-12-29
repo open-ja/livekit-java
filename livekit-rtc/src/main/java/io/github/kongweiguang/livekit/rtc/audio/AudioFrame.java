@@ -23,6 +23,8 @@ import java.util.Objects;
  */
 public final class AudioFrame {
 
+    private static final int MAX_SAMPLES = Integer.MAX_VALUE / 2;
+
     private final short[] samples;
     private final int sampleRate;
     private final int numChannels;
@@ -76,6 +78,7 @@ public final class AudioFrame {
                     "samples length " + samples.length
                             + " is not divisible by numChannels " + numChannels);
         }
+        checkSampleCount(samples.length);
         return new AudioFrame(
                 samples.clone(), sampleRate, numChannels, samples.length / numChannels, null);
     }
@@ -92,10 +95,8 @@ public final class AudioFrame {
         Objects.requireNonNull(pcmLittleEndian, "pcmLittleEndian");
         validateGeometry(sampleRate, numChannels, samplesPerChannel);
         long totalSamplesLong = (long) numChannels * samplesPerChannel;
+        checkSampleCount(totalSamplesLong);
         long requiredBytes = totalSamplesLong * 2L;
-        if (requiredBytes > Integer.MAX_VALUE) {
-            throw new IllegalArgumentException("Audio frame payload is too large: " + requiredBytes);
-        }
         if (pcmLittleEndian.length < requiredBytes) {
             throw new IllegalArgumentException(
                     "PCM byte length " + pcmLittleEndian.length + " is smaller than required "
@@ -122,12 +123,13 @@ public final class AudioFrame {
         if (numChannels <= 0) {
             throw new IllegalArgumentException("numChannels must be positive: " + numChannels);
         }
-        if (pcmLittleEndian.length % (2 * numChannels) != 0) {
+        long bytesPerFrame = 2L * numChannels;
+        if (pcmLittleEndian.length % bytesPerFrame != 0) {
             throw new IllegalArgumentException(
                     "PCM byte length " + pcmLittleEndian.length
-                            + " is not divisible by 2 * numChannels " + (2 * numChannels));
+                            + " is not divisible by 2 * numChannels " + bytesPerFrame);
         }
-        int samplesPerChannel = pcmLittleEndian.length / (2 * numChannels);
+        int samplesPerChannel = (int) (pcmLittleEndian.length / bytesPerFrame);
         return fromPcm16(pcmLittleEndian, sampleRate, numChannels, samplesPerChannel);
     }
 
@@ -234,7 +236,7 @@ public final class AudioFrame {
         byte[] pcm = pcmBytes();
         long dataSizeLong = pcm.length;
         long riffSizeLong = 36L + dataSizeLong;
-        if (dataSizeLong > 0xFFFF_FFFFL - 36L) {
+        if (dataSizeLong > Integer.MAX_VALUE - 44) {
             throw new IllegalArgumentException("Audio data is too large for WAV: " + dataSizeLong);
         }
         int dataSize = pcm.length;
@@ -278,9 +280,16 @@ public final class AudioFrame {
         }
     }
 
+    /**
+     * Enforces that {@code totalSamples * 2} fits in a signed 32-bit array
+     * length so {@link #pcmBytes()} can never overflow {@code int}.
+     */
     private static void checkSampleCount(long totalSamples) {
-        if (totalSamples > Integer.MAX_VALUE) {
-            throw new IllegalArgumentException("Audio frame is too large: " + totalSamples);
+        if (totalSamples > MAX_SAMPLES) {
+            throw new IllegalArgumentException(
+                    "Audio frame is too large: " + totalSamples
+                            + " samples exceeds PCM16 byte capacity ("
+                            + MAX_SAMPLES + " samples)");
         }
     }
 

@@ -6,10 +6,36 @@ package io.github.kongweiguang.livekit.rtc.audio;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.kongweiguang.livekit.rtc.LiveKitException;
+import io.github.kongweiguang.livekit.rtc.Room;
+import io.github.kongweiguang.livekit.rtc.RoomTestSupport;
+import io.github.kongweiguang.livekit.rtc.internal.proto.AudioFrameBufferInfo;
+import io.github.kongweiguang.livekit.rtc.internal.proto.AudioFrameReceived;
+import io.github.kongweiguang.livekit.rtc.internal.proto.AudioStreamEOS;
+import io.github.kongweiguang.livekit.rtc.internal.proto.AudioStreamEvent;
+import io.github.kongweiguang.livekit.rtc.internal.proto.AudioStreamInfo;
+import io.github.kongweiguang.livekit.rtc.internal.proto.AudioStreamType;
+import io.github.kongweiguang.livekit.rtc.internal.proto.FfiEvent;
+import io.github.kongweiguang.livekit.rtc.internal.proto.FfiOwnedHandle;
+import io.github.kongweiguang.livekit.rtc.internal.proto.FfiRequest;
+import io.github.kongweiguang.livekit.rtc.internal.proto.FfiResponse;
+import io.github.kongweiguang.livekit.rtc.internal.proto.NewAudioStreamResponse;
+import io.github.kongweiguang.livekit.rtc.internal.proto.OwnedAudioFrameBuffer;
+import io.github.kongweiguang.livekit.rtc.internal.proto.OwnedAudioStream;
+import io.github.kongweiguang.livekit.rtc.internal.room.DomainInternals;
+import io.github.kongweiguang.livekit.rtc.internal.runtime.FfiRuntime;
+import io.github.kongweiguang.livekit.rtc.track.LocalAudioTrack;
+import io.github.kongweiguang.livekit.rtc.track.StreamState;
+import io.github.kongweiguang.livekit.rtc.track.TrackKind;
+import io.github.kongweiguang.livekit.rtc.track.TrackSnapshot;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
@@ -222,6 +248,335 @@ class AudioMixerTest {
             assertThat(mixer.nextFrame()).isEmpty();
         } finally {
             mixer.close();
+        }
+    }
+
+    @Test
+    void stalledOrSlowFirstStreamDoesNotStarveOrPrematurelyEvictSecondStreamAfterEndInput()
+            throws Exception {
+        try (FakeAudioStreamEnv env = new FakeAudioStreamEnv()) {
+            long healthyStreamHandle = 7_102L;
+            AudioStream healthyStream = env.openStream(6_102L, healthyStreamHandle);
+            AudioMixer mixer = new AudioMixer(48_000, 1, 2, 80, 100);
+            Semaphore emitTrigger = new Semaphore(0);
+            AtomicBoolean roundActive = new AtomicBoolean();
+            AtomicBoolean stopProducer = new AtomicBoolean();
+            AtomicReference<Throwable> producerError = new AtomicReference<>();
+
+            Thread healthyProducer = new Thread(() -> {
+                try {
+                    while (!stopProducer.get()) {
+                        if (!emitTrigger.tryAcquire(50, TimeUnit.MILLISECONDS)) {
+                            continue;
+                        }
+                        // Deliver after a short delay while Stream 2 should still have its
+                        // own per-stream wait budget; skip if the round already returned early.
+                        Thread.sleep(5);
+                        if (roundActive.get()) {
+                            env.emitFrame(healthyStreamHandle, new short[] {10, 20});
+                        }
+                    }
+                } catch (Throwable t) {
+                    producerError.compareAndSet(null, t);
+                }
+            }, "mixer-healthy-producer");
+
+            try {
+                // Stream 1 takes 85 ms (> 80 ms streamTimeoutMs) on every round so a shared
+                // roundDeadline would leave 0 ns for Stream 2 and evict it after 10 rounds.
+                int totalRounds = 12;
+                Iterable<AudioFrame> slowFirst = () -> new Iterator<>() {
+                    private int count;
+
+                    @Override
+                    public boolean hasNext() {
+                        return count < totalRounds;
+                    }
+
+                    @Override
+                    public AudioFrame next() {
+                        count++;
+                        LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(85));
+                        emitTrigger.release();
+                        return AudioFrame.fromPcm16(new short[] {1, 1}, 48_000, 1);
+                    }
+                };
+
+                mixer.addStream(slowFirst);
+                mixer.addStream(healthyStream);
+                mixer.endInput();
+                healthyProducer.start();
+
+                List<short[]> mixedBlocks = new ArrayList<>();
+                for (int r = 0; r < totalRounds; r++) {
+                    roundActive.set(true);
+                    Optional<AudioFrame> frame = mixer.nextFrame();
+                    roundActive.set(false);
+                    assertThat(frame).as("round %d", r + 1).isPresent();
+                    mixedBlocks.add(frame.get().pcm16());
+                }
+
+                // Stream 2 must still be active after >10 rounds and drain cleanly to EOS.
+                env.emitFrame(healthyStreamHandle, new short[] {30, 40});
+                env.emitEos(healthyStreamHandle);
+                Optional<AudioFrame> tail = mixer.nextFrame();
+                assertThat(tail).isPresent();
+                assertThat(tail.get().pcm16()).containsExactly((short) 30, (short) 40);
+                assertThat(mixer.nextFrame()).isEmpty();
+
+                assertThat(mixedBlocks).hasSize(totalRounds);
+                for (short[] block : mixedBlocks) {
+                    assertThat(block).containsExactly((short) 11, (short) 21);
+                }
+                assertThat(producerError.get()).isNull();
+            } finally {
+                stopProducer.set(true);
+                healthyProducer.join(5_000);
+                mixer.close();
+                healthyStream.close();
+            }
+        }
+    }
+
+    @Test
+    void stalledAudioStreamIsEvictedAfterEndInputWhileHealthyStreamDrainsCleanly()
+            throws Exception {
+        try (FakeAudioStreamEnv env = new FakeAudioStreamEnv()) {
+            long stalledHandle = 7_201L;
+            long healthyHandle = 7_202L;
+            AudioStream stalledStream = env.openStream(6_201L, stalledHandle);
+            AudioStream healthyStream = env.openStream(6_202L, healthyHandle);
+            AudioMixer mixer = new AudioMixer(48_000, 1, 2, 20, 100);
+            AtomicReference<Throwable> producerError = new AtomicReference<>();
+
+            int totalFrames = 14;
+            Thread producer = new Thread(() -> {
+                try {
+                    for (int i = 1; i <= totalFrames; i++) {
+                        Thread.sleep(25);
+                        env.emitFrame(healthyHandle, new short[] {(short) i, (short) (i * 2)});
+                    }
+                    env.emitEos(healthyHandle);
+                } catch (Throwable t) {
+                    producerError.compareAndSet(null, t);
+                }
+            }, "mixer-stalled-vs-healthy-producer");
+
+            try {
+                mixer.addStream(stalledStream);
+                mixer.addStream(healthyStream);
+                mixer.endInput();
+                producer.start();
+
+                List<short[]> received = new ArrayList<>();
+                for (AudioFrame frame : mixer) {
+                    received.add(frame.pcm16());
+                }
+
+                producer.join(5_000);
+                assertThat(producer.isAlive()).isFalse();
+                assertThat(producerError.get()).isNull();
+                assertThat(received).hasSize(totalFrames);
+                for (int i = 0; i < totalFrames; i++) {
+                    short expected = (short) (i + 1);
+                    assertThat(received.get(i))
+                            .containsExactly(expected, (short) (expected * 2));
+                }
+                assertThat(mixer.nextFrame()).isEmpty();
+            } finally {
+                mixer.close();
+                stalledStream.close();
+                healthyStream.close();
+            }
+        }
+    }
+
+    @Test
+    void equalDistinctListInputsAreKeyedByIdentityAndRemovedIndependently() {
+        AudioMixer mixer = new AudioMixer(48_000, 1, 2, 20, 100);
+        try {
+            AudioFrame shared = AudioFrame.fromPcm16(new short[] {10, 20, 30, 40}, 48_000, 1);
+            List<AudioFrame> first = new ArrayList<>(List.of(shared));
+            List<AudioFrame> second = new ArrayList<>(List.of(shared));
+            assertThat(first).isEqualTo(second);
+
+            mixer.addStream(first);
+            mixer.addStream(second);
+            // Re-adding the exact same list instance remains idempotent.
+            mixer.addStream(first);
+
+            Optional<AudioFrame> block1 = mixer.nextFrame();
+            assertThat(block1).isPresent();
+            assertThat(block1.get().pcm16()).containsExactly((short) 20, (short) 40);
+
+            // Mutate first after registration so its value hashCode/equals changes,
+            // then remove only first by identity.
+            first.add(AudioFrame.fromPcm16(new short[] {100, 200}, 48_000, 1));
+            mixer.removeStream(first);
+            mixer.endInput();
+
+            Optional<AudioFrame> block2 = mixer.nextFrame();
+            assertThat(block2).isPresent();
+            assertThat(block2.get().pcm16()).containsExactly((short) 30, (short) 40);
+            assertThat(mixer.nextFrame()).isEmpty();
+        } finally {
+            mixer.close();
+        }
+    }
+
+    @Test
+    void interruptionDuringMixRoundPreservesInterruptStatusAndDoesNotDropStream()
+            throws Exception {
+        try (FakeAudioStreamEnv env = new FakeAudioStreamEnv()) {
+            long streamHandle = 7_301L;
+            AudioStream stream = env.openStream(6_301L, streamHandle);
+            AudioMixer mixer = new AudioMixer(48_000, 1, 2, 5_000, 100);
+            try {
+                mixer.addStream(stream);
+
+                AtomicReference<Throwable> thrown = new AtomicReference<>();
+                AtomicBoolean interruptFlagPreserved = new AtomicBoolean();
+                Thread consumer = new Thread(() -> {
+                    try {
+                        mixer.nextFrame();
+                    } catch (Throwable t) {
+                        interruptFlagPreserved.set(Thread.currentThread().isInterrupted());
+                        thrown.set(t);
+                    }
+                }, "mixer-interrupt-consumer");
+                consumer.start();
+
+                awaitCondition("consumer blocks inside mixRound pollFrame",
+                        () -> consumer.getState() == Thread.State.TIMED_WAITING);
+                consumer.interrupt();
+                consumer.join(5_000);
+
+                assertThat(consumer.isAlive()).isFalse();
+                assertThat(thrown.get())
+                        .isInstanceOf(LiveKitException.class)
+                        .hasCauseInstanceOf(InterruptedException.class);
+                assertThat(interruptFlagPreserved.get()).isTrue();
+
+                // Stream must NOT have been marked exhausted/dropped by the consumer interrupt.
+                env.emitFrame(streamHandle, new short[] {7, 8});
+                env.emitEos(streamHandle);
+                mixer.endInput();
+
+                Optional<AudioFrame> recovered = mixer.nextFrame();
+                assertThat(recovered).isPresent();
+                assertThat(recovered.get().pcm16()).containsExactly((short) 7, (short) 8);
+                assertThat(mixer.nextFrame()).isEmpty();
+            } finally {
+                mixer.close();
+                stream.close();
+            }
+        }
+    }
+
+    @Test
+    void nonInterruptStreamFailureDropsOnlyFailingStream() {
+        AudioMixer mixer = new AudioMixer(48_000, 1, 2, 20, 100);
+        try {
+            Iterable<AudioFrame> failing = () -> new Iterator<>() {
+                @Override
+                public boolean hasNext() {
+                    throw new IllegalStateException("broken audio source");
+                }
+
+                @Override
+                public AudioFrame next() {
+                    throw new AssertionError("unreachable");
+                }
+            };
+            mixer.addStream(failing);
+            mixer.addStream(List.of(AudioFrame.fromPcm16(new short[] {5, 6}, 48_000, 1)));
+            mixer.endInput();
+
+            Optional<AudioFrame> frame = mixer.nextFrame();
+            assertThat(frame).isPresent();
+            assertThat(frame.get().pcm16()).containsExactly((short) 5, (short) 6);
+            assertThat(mixer.nextFrame()).isEmpty();
+        } finally {
+            mixer.close();
+        }
+    }
+
+    private static final class FakeAudioStreamEnv implements AutoCloseable {
+
+        private final AudioTestFakeTransport fake = new AudioTestFakeTransport();
+        private final FfiRuntime runtime = FfiRuntime.create(fake, FfiRuntime.Config.defaults());
+        private final Room room = RoomTestSupport.room(runtime);
+        private final List<LocalAudioTrack> tracks = new ArrayList<>();
+        private final AtomicLong nextFrameHandle = new AtomicLong(90_000L);
+        private final AtomicLong nextMemoryAddress = new AtomicLong(0x300000L);
+
+        AudioStream openStream(long trackHandle, long streamHandle) {
+            fake.trackHandle(trackHandle);
+            fake.trackHandle(streamHandle);
+            LocalAudioTrack track = new LocalAudioTrack(
+                    room,
+                    new TrackSnapshot("track-sid-" + trackHandle, "track",
+                            TrackKind.AUDIO, StreamState.ACTIVE, false),
+                    trackHandle);
+            tracks.add(track);
+            fake.requestHandler = request -> request.getMessageCase()
+                    == FfiRequest.MessageCase.NEW_AUDIO_STREAM
+                            ? FfiResponse.newBuilder()
+                                    .setNewAudioStream(NewAudioStreamResponse.newBuilder()
+                                            .setStream(OwnedAudioStream.newBuilder()
+                                                    .setHandle(FfiOwnedHandle.newBuilder()
+                                                            .setId(streamHandle))
+                                                    .setInfo(AudioStreamInfo.newBuilder()
+                                                            .setType(AudioStreamType
+                                                                    .AUDIO_STREAM_NATIVE)
+                                                            .buildPartial())
+                                                    .buildPartial())
+                                            .buildPartial())
+                                    .buildPartial()
+                            : FfiResponse.getDefaultInstance();
+            return AudioStream.fromTrack(track);
+        }
+
+        void emitFrame(long streamHandle, short[] samples) {
+            long frameHandle = nextFrameHandle.incrementAndGet();
+            long address = nextMemoryAddress.addAndGet(256L);
+            byte[] pcm = AudioFrame.fromPcm16(samples, 48_000, 1).pcmBytes();
+            fake.trackHandle(frameHandle);
+            fake.preloadMemory(address, pcm);
+            fake.emit(FfiEvent.newBuilder()
+                    .setAudioStreamEvent(AudioStreamEvent.newBuilder()
+                            .setStreamHandle(streamHandle)
+                            .setFrameReceived(AudioFrameReceived.newBuilder()
+                                    .setFrame(OwnedAudioFrameBuffer.newBuilder()
+                                            .setHandle(FfiOwnedHandle.newBuilder()
+                                                    .setId(frameHandle))
+                                            .setInfo(AudioFrameBufferInfo.newBuilder()
+                                                    .setDataPtr(address)
+                                                    .setNumChannels(1)
+                                                    .setSampleRate(48_000)
+                                                    .setSamplesPerChannel(samples.length))
+                                            .buildPartial())
+                                    .buildPartial())
+                            .buildPartial())
+                    .buildPartial());
+        }
+
+        void emitEos(long streamHandle) {
+            fake.emit(FfiEvent.newBuilder()
+                    .setAudioStreamEvent(AudioStreamEvent.newBuilder()
+                            .setStreamHandle(streamHandle)
+                            .setEos(AudioStreamEOS.getDefaultInstance())
+                            .buildPartial())
+                    .buildPartial());
+        }
+
+        @Override
+        public void close() {
+            for (LocalAudioTrack track : tracks) {
+                DomainInternals.closeTrackHandle(track);
+            }
+            room.close();
+            runtime.shutdown();
         }
     }
 

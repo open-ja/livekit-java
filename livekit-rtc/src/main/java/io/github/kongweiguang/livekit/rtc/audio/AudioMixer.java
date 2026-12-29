@@ -44,9 +44,9 @@ public final class AudioMixer implements AutoCloseable, Iterable<AudioFrame> {
 
     private final Object lock = new Object();
     private final Object pullLock = new Object();
-    private final Map<Object, StreamState> streams = new LinkedHashMap<>();
-    private boolean ending;
-    private boolean closed;
+    private final Map<IdentityKey, StreamState> streams = new LinkedHashMap<>();
+    private volatile boolean ending;
+    private volatile boolean closed;
 
     public AudioMixer(int sampleRate, int numChannels) {
         this(sampleRate, numChannels, 0, 100, 100);
@@ -114,13 +114,18 @@ public final class AudioMixer implements AutoCloseable, Iterable<AudioFrame> {
         addSource(frames, new IterableFrameSource(frames));
     }
 
+    /**
+     * Registers a stream keyed strictly by object identity while preserving
+     * insertion order in {@link #streams}.
+     */
     private void addSource(Object key, FrameSource source) {
+        IdentityKey identityKey = new IdentityKey(key);
         synchronized (lock) {
             if (ending || closed) {
                 throw new IllegalStateException("Cannot add stream after mixer has ended or closed");
             }
-            if (!streams.containsKey(key)) {
-                streams.put(key, new StreamState(key, source));
+            if (!streams.containsKey(identityKey)) {
+                streams.put(identityKey, new StreamState(identityKey, source));
                 lock.notifyAll();
             }
         }
@@ -138,9 +143,14 @@ public final class AudioMixer implements AutoCloseable, Iterable<AudioFrame> {
         removeSource(frames);
     }
 
+    /**
+     * Removes a registered stream by object identity so mutating a value-equal
+     * collection after {@code addStream} cannot break removal.
+     */
     private void removeSource(Object key) {
+        IdentityKey identityKey = new IdentityKey(key);
         synchronized (lock) {
-            StreamState removed = streams.remove(key);
+            StreamState removed = streams.remove(identityKey);
             if (removed != null) {
                 // Only the mixer loop owns/mutates per-source pending PCM
                 // arrays; removal just flags the source so mixRound can
@@ -215,38 +225,92 @@ public final class AudioMixer implements AutoCloseable, Iterable<AudioFrame> {
         }
     }
 
+    /**
+     * Runs one mixing round across the snapshot of active streams.
+     *
+     * <p>Performs a non-blocking drain pass across all streams first so already
+     * buffered sources do not wait behind stalled ones and zero-timeout checks
+     * never increment stall counters. Remaining incomplete streams then each
+     * receive their own {@code streamTimeoutMs} wait budget so one stalled
+     * stream cannot starve later streams or trigger premature eviction after
+     * {@link #endInput()}.
+     */
     private RoundResult mixRound(List<StreamState> snapshot) {
         int chunkSamples = chunkSize * numChannels;
-        long[] accum = new long[chunkSamples];
-        boolean anyData = false;
+        long timeoutNanos = Duration.ofMillis(streamTimeoutMs).toNanos();
+        int count = snapshot.size();
+        boolean[] hadData = new boolean[count];
+        boolean[] receivedFrame = new boolean[count];
         List<StreamState> removals = new ArrayList<>();
-        long roundDeadline = System.nanoTime() + Duration.ofMillis(streamTimeoutMs).toNanos();
 
-        for (StreamState state : snapshot) {
+        // Pass 1: drain any immediately available frames without blocking so
+        // ready streams are never delayed by stalled streams and zero-budget
+        // probes never count toward stall eviction.
+        for (int i = 0; i < count; i++) {
+            if (closed) {
+                return new RoundResult(null, removals);
+            }
+            checkInterrupted();
+            StreamState state = snapshot.get(i);
             if (state.removed) {
-                state.pending = new short[0];
-                state.pendingLen = 0;
+                clearPending(state);
                 continue;
             }
-            boolean hadData = state.pendingLen > 0;
-            boolean timedOut = false;
-
-            while (!state.exhausted && !state.removed && state.pendingLen < chunkSamples) {
-                long remainingNanos = roundDeadline - System.nanoTime();
-                if (remainingNanos < 0L) {
-                    remainingNanos = 0L;
-                }
-                ReadResult result;
-                try {
-                    result = state.source.read(remainingNanos);
-                } catch (Throwable t) {
-                    LOGGER.warn("AudioMixer input read failed; dropping stream", t);
-                    state.exhausted = true;
+            if (state.pendingLen > 0) {
+                hadData[i] = true;
+            }
+            while (!closed && !state.exhausted && !state.removed && state.pendingLen < chunkSamples) {
+                checkInterrupted();
+                ReadResult result = readStream(state, 0L);
+                if (result == null) {
                     break;
                 }
                 if (result.frame != null) {
                     appendFrame(state, result.frame);
-                    hadData = true;
+                    hadData[i] = true;
+                    receivedFrame[i] = true;
+                    state.stalledRounds = 0;
+                    continue;
+                }
+                if (result.exhausted) {
+                    state.exhausted = true;
+                }
+                break;
+            }
+        }
+
+        // Pass 2: give each still-incomplete stream its own fair wait budget.
+        for (int i = 0; i < count; i++) {
+            if (closed) {
+                return new RoundResult(null, removals);
+            }
+            checkInterrupted();
+            StreamState state = snapshot.get(i);
+            if (state.removed) {
+                clearPending(state);
+                continue;
+            }
+            if (state.exhausted || state.pendingLen >= chunkSamples) {
+                continue;
+            }
+
+            long streamDeadline = System.nanoTime() + timeoutNanos;
+            boolean waited = false;
+            while (!closed && !state.exhausted && !state.removed && state.pendingLen < chunkSamples) {
+                checkInterrupted();
+                long remainingNanos = streamDeadline - System.nanoTime();
+                if (remainingNanos <= 0L) {
+                    break;
+                }
+                waited = true;
+                ReadResult result = readStream(state, remainingNanos);
+                if (result == null) {
+                    break;
+                }
+                if (result.frame != null) {
+                    appendFrame(state, result.frame);
+                    hadData[i] = true;
+                    receivedFrame[i] = true;
                     state.stalledRounds = 0;
                     continue;
                 }
@@ -254,29 +318,43 @@ public final class AudioMixer implements AutoCloseable, Iterable<AudioFrame> {
                     state.exhausted = true;
                     break;
                 }
-                // Timed out this round: zero-pad the remainder of the block.
-                timedOut = true;
-                state.stalledRounds++;
-                if (ending && state.stalledRounds >= MAX_STALLED_ROUNDS) {
-                    state.exhausted = true;
+                // Timed out on this read; if the per-stream budget is spent,
+                // zero-pad the remainder of this block.
+                if (streamDeadline - System.nanoTime() <= 0L) {
+                    break;
                 }
-                break;
             }
 
+            if (!closed && !state.exhausted && !state.removed && state.pendingLen < chunkSamples) {
+                // Only record a stalled round when the stream actually received
+                // wait budget and produced no frames during the round.
+                if (waited && !receivedFrame[i]) {
+                    state.stalledRounds++;
+                    if (ending && state.stalledRounds >= MAX_STALLED_ROUNDS) {
+                        state.exhausted = true;
+                    }
+                }
+            }
+        }
+
+        // Pass 3: accumulate available samples and collect exhausted streams.
+        long[] accum = new long[chunkSamples];
+        boolean anyData = false;
+        for (int i = 0; i < count; i++) {
+            StreamState state = snapshot.get(i);
             if (state.removed) {
-                state.pending = new short[0];
-                state.pendingLen = 0;
+                clearPending(state);
                 continue;
             }
-            if (hadData) {
+            if (hadData[i]) {
                 anyData = true;
             }
             state.pendingLen = Math.max(state.pendingLen, 0);
             int available = state.pendingLen;
             int contribute = Math.min(available, chunkSamples);
             if (contribute > 0) {
-                for (int i = 0; i < contribute; i++) {
-                    accum[i] += state.pending[i];
+                for (int j = 0; j < contribute; j++) {
+                    accum[j] += state.pending[j];
                 }
                 if (available >= chunkSamples) {
                     int remaining = available - chunkSamples;
@@ -291,8 +369,6 @@ public final class AudioMixer implements AutoCloseable, Iterable<AudioFrame> {
             }
             if (state.exhausted && state.pendingLen == 0) {
                 removals.add(state);
-            } else if (timedOut && !anyData) {
-                // keep stalled round visible for timeout accounting
             }
         }
 
@@ -311,6 +387,56 @@ public final class AudioMixer implements AutoCloseable, Iterable<AudioFrame> {
             frame = AudioFrame.fromPcm16(mixed, sampleRate, numChannels);
         }
         return new RoundResult(frame, removals);
+    }
+
+    /**
+     * Reads one frame from {@code state} within {@code timeoutNanos}.
+     *
+     * <p>Consumer-thread interruptions and JVM {@link Error}s abort the round
+     * immediately without marking the stream exhausted; non-interrupt runtime
+     * failures drop only the failing stream so healthy streams keep mixing.
+     */
+    private ReadResult readStream(StreamState state, long timeoutNanos) {
+        try {
+            return state.source.read(timeoutNanos);
+        } catch (Error e) {
+            throw e;
+        } catch (Throwable t) {
+            if (isInterruption(t)) {
+                Thread.currentThread().interrupt();
+                if (t instanceof LiveKitException liveKitException) {
+                    throw liveKitException;
+                }
+                throw new LiveKitException("Interrupted while reading mixer input", t);
+            }
+            LOGGER.warn("AudioMixer input read failed; dropping stream", t);
+            state.exhausted = true;
+            return null;
+        }
+    }
+
+    private static void checkInterrupted() {
+        if (Thread.currentThread().isInterrupted()) {
+            throw new LiveKitException(
+                    "Interrupted while mixing audio", new InterruptedException());
+        }
+    }
+
+    private static boolean isInterruption(Throwable t) {
+        if (Thread.currentThread().isInterrupted()) {
+            return true;
+        }
+        for (Throwable current = t; current != null; current = current.getCause()) {
+            if (current instanceof InterruptedException) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void clearPending(StreamState state) {
+        state.pending = new short[0];
+        state.pendingLen = 0;
     }
 
     private void appendFrame(StreamState state, AudioFrame frame) {
@@ -452,9 +578,36 @@ public final class AudioMixer implements AutoCloseable, Iterable<AudioFrame> {
         }
     }
 
+    /**
+     * Identity-equality wrapper used as the {@link LinkedHashMap} key so
+     * distinct value-equal stream objects (such as two equal {@link List}s)
+     * never collide and post-registration list mutations cannot break removal.
+     */
+    private static final class IdentityKey {
+
+        private final Object target;
+        private final int identityHash;
+
+        private IdentityKey(Object target) {
+            this.target = target;
+            this.identityHash = System.identityHashCode(target);
+        }
+
+        @Override
+        public int hashCode() {
+            return identityHash;
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            return this == obj
+                    || (obj instanceof IdentityKey other && this.target == other.target);
+        }
+    }
+
     private static final class StreamState {
 
-        private final Object key;
+        private final IdentityKey key;
         private final FrameSource source;
         private short[] pending = new short[0];
         private int pendingLen;
@@ -462,7 +615,7 @@ public final class AudioMixer implements AutoCloseable, Iterable<AudioFrame> {
         private int stalledRounds;
         private volatile boolean removed;
 
-        private StreamState(Object key, FrameSource source) {
+        private StreamState(IdentityKey key, FrameSource source) {
             this.key = key;
             this.source = source;
         }

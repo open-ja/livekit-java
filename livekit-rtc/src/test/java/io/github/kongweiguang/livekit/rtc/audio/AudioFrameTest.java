@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -159,5 +160,29 @@ class AudioFrameTest {
         AudioFrame copy = frame.withUserData(Map.of("only", true));
         assertThat(copy.userData()).containsOnlyKeys("only");
         assertThat(frame.userData()).containsKey("source");
+    }
+
+    @Test
+    void rejectsSampleCountsThatWouldOverflowPcmBytes() {
+        int overMono = Integer.MAX_VALUE / 2 + 1;
+        assertThatThrownBy(() -> AudioFrame.create(48_000, 1, overMono))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("too large");
+        assertThatThrownBy(() -> AudioFrame.create(48_000, 2, (Integer.MAX_VALUE / 2) / 2 + 1))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("too large");
+        assertThatThrownBy(() -> AudioFrame.fromPcm16(new byte[4], 48_000, 1, overMono))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("too large");
+        assertThatThrownBy(() -> AudioFrame.fromPcm16(new byte[4], 48_000, overMono))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("not divisible");
+
+        // 1_048_576 samples = 2 MiB short[]; repeating 1025 times exceeds Integer.MAX_VALUE / 2
+        // without allocating the combined buffer.
+        AudioFrame chunk = AudioFrame.create(48_000, 1, 1_048_576);
+        assertThatThrownBy(() -> AudioFrame.combine(Collections.nCopies(1_025, chunk)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("too large");
     }
 }
