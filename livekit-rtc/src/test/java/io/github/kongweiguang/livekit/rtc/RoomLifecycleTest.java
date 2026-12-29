@@ -195,6 +195,7 @@ class RoomLifecycleTest {
                 .connectTimeout(Duration.ofSeconds(7))
                 .singlePeerConnection(true)
                 .dataStreamOptions(DataStreamOptions.of(4096))
+                .flexFec(false)
                 .build();
 
         CompletableFuture<Void> connectFuture =
@@ -212,6 +213,8 @@ class RoomLifecycleTest {
         assertThat(connect.getOptions().getDynacast()).isTrue();
         assertThat(connect.getOptions().getConnectTimeoutMs()).isEqualTo(7000L);
         assertThat(connect.getOptions().getSinglePeerConnection()).isTrue();
+        assertThat(connect.getOptions().hasFlexFec()).isTrue();
+        assertThat(connect.getOptions().getFlexFec()).isFalse();
         assertThat(connect.getOptions().getDataStream().getMaxPayloadByteLength())
                 .isEqualTo(4096L);
         assertThat(connect.getOptions().getRtcConfig().getIceTransportType())
@@ -1449,6 +1452,389 @@ class RoomLifecycleTest {
         assertThat(fake.requests).hasSize(requestsBefore);
         assertThat(room.connectionState()).isEqualTo(ConnectionState.CONNECTED);
         assertThat(room.localParticipant()).isSameAs(freshLocal);
+    }
+
+    @Test
+    void immediateRetryAfterCancelledOrTimedOutConnectSucceedsAndLateCallbacksAreAborted()
+            throws Exception {
+        CompletableFuture<Void> firstConnect = room.connect("ws://localhost:7880", "tok-1");
+        long firstAsyncId = lastConnectAsyncId();
+        CompletableFuture<String> firstSid = room.sid();
+        assertThat(firstConnect.cancel(true)).isTrue();
+
+        // Immediate retry must succeed without waiting for the abandoned native callback.
+        CompletableFuture<Void> secondConnect = room.connect("ws://localhost:7880", "tok-2");
+        assertThat(secondConnect).isNotDone();
+        long secondAsyncId = lastConnectAsyncId();
+        assertThat(secondAsyncId).isNotEqualTo(firstAsyncId);
+        CompletableFuture<String> secondSid = room.sid();
+
+        fake.trackHandle(ROOM_HANDLE_B);
+        long secondLocalHandle = nextAuxHandle();
+        fake.emit(connectResultEvent(
+                secondAsyncId,
+                ROOM_HANDLE_B,
+                roomInfo("sid-retry-2", "retry-room", "m2", 0, 0, 1, 0, 0L, false),
+                secondLocalHandle,
+                List.of()));
+        secondConnect.get(5, TimeUnit.SECONDS);
+        assertThat(room.isConnected()).isTrue();
+        assertThat(room.connectionState()).isEqualTo(ConnectionState.CONNECTED);
+        assertThat(secondSid.get(5, TimeUnit.SECONDS)).isEqualTo("sid-retry-2");
+        assertThatThrownBy(() -> firstSid.get(5, TimeUnit.SECONDS))
+                .isInstanceOf(ExecutionException.class)
+                .hasCauseInstanceOf(ConnectException.class);
+
+        // Late successful callback from the abandoned first attempt must be aborted
+        // cleanly (ReadyForRoomEvent + DisconnectRequest + handle drops) without
+        // disturbing the active second session.
+        fake.trackHandle(ROOM_HANDLE_A);
+        fake.trackHandle(LOCAL_PARTICIPANT_HANDLE);
+        fake.trackHandle(REMOTE_PARTICIPANT_HANDLE);
+        fake.trackHandle(REMOTE_PUBLICATION_HANDLE);
+        fake.emit(connectResultEvent(
+                firstAsyncId,
+                ROOM_HANDLE_A,
+                roomInfo("sid-abandoned-1", "abandoned-room", "m1", 0, 0, 1, 1, 0L, false),
+                LOCAL_PARTICIPANT_HANDLE,
+                List.of(new ParticipantHandles(
+                        REMOTE_PARTICIPANT_HANDLE, List.of(REMOTE_PUBLICATION_HANDLE)))));
+
+        awaitCondition("abandoned connect readiness sent", () -> fake.requests.stream()
+                .anyMatch(r -> r.getMessageCase() == FfiRequest.MessageCase.READY_FOR_ROOM_EVENT
+                        && r.getReadyForRoomEvent().getRoomHandle() == ROOM_HANDLE_A));
+        awaitCondition("abandoned connect disconnect sent", () -> fake.requests.stream()
+                .anyMatch(r -> r.getMessageCase() == FfiRequest.MessageCase.DISCONNECT
+                        && r.getDisconnect().getRoomHandle() == ROOM_HANDLE_A));
+        awaitCondition("abandoned connect handles dropped", () ->
+                !fake.liveHandles.contains(ROOM_HANDLE_A)
+                        && !fake.liveHandles.contains(LOCAL_PARTICIPANT_HANDLE)
+                        && !fake.liveHandles.contains(REMOTE_PARTICIPANT_HANDLE)
+                        && !fake.liveHandles.contains(REMOTE_PUBLICATION_HANDLE));
+
+        int abandonedReadyIndex = -1;
+        int abandonedDisconnectIndex = -1;
+        for (int i = 0; i < fake.requests.size(); i++) {
+            FfiRequest req = fake.requests.get(i);
+            if (req.getMessageCase() == FfiRequest.MessageCase.READY_FOR_ROOM_EVENT
+                    && req.getReadyForRoomEvent().getRoomHandle() == ROOM_HANDLE_A) {
+                abandonedReadyIndex = i;
+            } else if (req.getMessageCase() == FfiRequest.MessageCase.DISCONNECT
+                    && req.getDisconnect().getRoomHandle() == ROOM_HANDLE_A) {
+                abandonedDisconnectIndex = i;
+            }
+        }
+        assertThat(abandonedReadyIndex)
+                .isGreaterThanOrEqualTo(0)
+                .isLessThan(abandonedDisconnectIndex);
+        assertThat(fake.liveHandles).containsExactlyInAnyOrder(ROOM_HANDLE_B, secondLocalHandle);
+        assertThat(room.isConnected()).isTrue();
+        assertThat(room.name()).isEqualTo("retry-room");
+
+        CountDownLatch metadataLatch = new CountDownLatch(1);
+        room.onRoomMetadataChanged((oldM, newM) -> {
+            if ("still-alive".equals(newM)) {
+                metadataLatch.countDown();
+            }
+        });
+        fake.emit(roomEvent(ROOM_HANDLE_B, metadataEvent("still-alive")));
+        assertThat(metadataLatch.await(5, TimeUnit.SECONDS)).isTrue();
+
+        // Also verify immediate retry after orTimeout and late error callback
+        // from the timed-out attempt does not disturb the replacement attempt.
+        Room retryRoom = new Room(runtime);
+        try {
+            CompletableFuture<Void> timedOutConnect = retryRoom
+                    .connect("ws://localhost:7880", "tok-timeout")
+                    .orTimeout(10, TimeUnit.MILLISECONDS);
+            long timedOutAsyncId = lastConnectAsyncId();
+            assertThatThrownBy(() -> timedOutConnect.get(5, TimeUnit.SECONDS))
+                    .isInstanceOf(ExecutionException.class)
+                    .hasCauseInstanceOf(TimeoutException.class);
+
+            CompletableFuture<Void> thirdConnect =
+                    retryRoom.connect("ws://localhost:7880", "tok-3");
+            long thirdAsyncId = lastConnectAsyncId();
+            assertThat(thirdAsyncId).isNotEqualTo(timedOutAsyncId);
+
+            // Late error callback for the timed-out attempt must be ignored.
+            fake.emit(FfiEvent.newBuilder()
+                    .setConnect(ConnectCallback.newBuilder()
+                            .setAsyncId(timedOutAsyncId)
+                            .setError("late error from timed-out attempt")
+                            .buildPartial())
+                    .buildPartial());
+
+            long roomHandleC = nextAuxHandle();
+            long localHandleC = nextAuxHandle();
+            fake.emit(connectResultEvent(
+                    thirdAsyncId,
+                    roomHandleC,
+                    roomInfo("sid-retry-3", "retry-room-3", "", 0, 0, 1, 0, 0L, false),
+                    localHandleC,
+                    List.of()));
+            thirdConnect.get(5, TimeUnit.SECONDS);
+            assertThat(retryRoom.isConnected()).isTrue();
+            assertThat(retryRoom.sid().get(5, TimeUnit.SECONDS)).isEqualTo("sid-retry-3");
+        } finally {
+            retryRoom.close();
+        }
+        room.close();
+    }
+
+    @Test
+    void connectSetupFailureBeforeReadinessSendsReadinessDisconnectAndDropsHandles()
+            throws Exception {
+        // Pre-register a listener for ROOM_HANDLE_A so registerOrderedRoomListener
+        // fails inside handleConnectSuccess before sendReadyForRoomEvent runs.
+        AutoCloseable conflictingListener = runtime.registerOrderedRoomListener(
+                ROOM_HANDLE_A,
+                event -> runtime.dropRoomEventHandles(event),
+                failure -> { });
+        try {
+            CompletableFuture<Void> connectFuture = room.connect("ws://localhost:7880", "tok");
+            long asyncId = lastConnectAsyncId();
+            CompletableFuture<String> sidFuture = room.sid();
+
+            fake.trackHandle(ROOM_HANDLE_A);
+            fake.trackHandle(LOCAL_PARTICIPANT_HANDLE);
+            fake.trackHandle(REMOTE_PARTICIPANT_HANDLE);
+            fake.trackHandle(REMOTE_PUBLICATION_HANDLE);
+            fake.emit(connectResultEvent(
+                    asyncId,
+                    ROOM_HANDLE_A,
+                    roomInfo("sid-setup-fail", "setup-fail", "", 0, 0, 1, 1, 0L, false),
+                    LOCAL_PARTICIPANT_HANDLE,
+                    List.of(new ParticipantHandles(
+                            REMOTE_PARTICIPANT_HANDLE, List.of(REMOTE_PUBLICATION_HANDLE)))));
+
+            assertThatThrownBy(() -> connectFuture.get(5, TimeUnit.SECONDS))
+                    .isInstanceOf(ExecutionException.class)
+                    .hasCauseInstanceOf(ConnectException.class);
+            assertThatThrownBy(() -> sidFuture.get(5, TimeUnit.SECONDS))
+                    .isInstanceOf(ExecutionException.class)
+                    .hasCauseInstanceOf(ConnectException.class);
+
+            awaitCondition("readiness sent on setup failure", () -> indexOfRequest(
+                    FfiRequest.MessageCase.READY_FOR_ROOM_EVENT) >= 0);
+            awaitCondition("disconnect sent on setup failure", () -> indexOfRequest(
+                    FfiRequest.MessageCase.DISCONNECT) >= 0);
+            awaitCondition("all handles dropped on setup failure", () -> fake.liveHandles.isEmpty());
+
+            int readyIndex = indexOfRequest(FfiRequest.MessageCase.READY_FOR_ROOM_EVENT);
+            int disconnectIndex = indexOfRequest(FfiRequest.MessageCase.DISCONNECT);
+            assertThat(readyIndex).isGreaterThanOrEqualTo(0).isLessThan(disconnectIndex);
+            assertThat(fake.requests.get(readyIndex).getReadyForRoomEvent().getRoomHandle())
+                    .isEqualTo(ROOM_HANDLE_A);
+            DisconnectRequest disconnect = fake.requests.get(disconnectIndex).getDisconnect();
+            assertThat(disconnect.getRoomHandle()).isEqualTo(ROOM_HANDLE_A);
+            assertThat(disconnect.hasRequestAsyncId()).isTrue();
+            assertThat(disconnect.getRequestAsyncId()).isPositive();
+            assertThat(disconnect.getReason())
+                    .isEqualTo(io.github.kongweiguang.livekit.rtc.internal.proto.DisconnectReason
+                            .CLIENT_INITIATED);
+            assertThat(fake.allDrops).containsExactlyInAnyOrder(
+                    ROOM_HANDLE_A,
+                    LOCAL_PARTICIPANT_HANDLE,
+                    REMOTE_PARTICIPANT_HANDLE,
+                    REMOTE_PUBLICATION_HANDLE);
+            assertThat(room.isConnected()).isFalse();
+            assertThat(room.connectionState()).isEqualTo(ConnectionState.DISCONNECTED);
+            assertThat(room.name()).isEmpty();
+        } finally {
+            conflictingListener.close();
+        }
+
+        // Room remains reusable after a setup failure.
+        connectWithBasicInfo(ROOM_HANDLE_B, "sid-after-setup-fail");
+        assertThat(room.isConnected()).isTrue();
+        assertThat(room.sid().get(5, TimeUnit.SECONDS)).isEqualTo("sid-after-setup-fail");
+        room.close();
+    }
+
+    @Test
+    void cancellingConnectDuringReadinessHandshakeAbortsWithoutEmittingOnConnected()
+            throws Exception {
+        AtomicInteger connectedCount = new AtomicInteger();
+        AtomicInteger disconnectedCount = new AtomicInteger();
+        List<ConnectionState> observedStates = new CopyOnWriteArrayList<>();
+        List<String> observedMetadata = new CopyOnWriteArrayList<>();
+        room.addListener(new RoomListener() {
+            @Override
+            public void onConnected(Room r) {
+                connectedCount.incrementAndGet();
+            }
+
+            @Override
+            public void onDisconnected(Room r, DisconnectReason reason) {
+                disconnectedCount.incrementAndGet();
+            }
+
+            @Override
+            public void onConnectionStateChanged(Room r, ConnectionState state) {
+                observedStates.add(state);
+            }
+
+            @Override
+            public void onRoomMetadataChanged(Room r, String oldM, String newM) {
+                observedMetadata.add(newM);
+            }
+        });
+
+        CompletableFuture<Void> connectFuture = room.connect("ws://localhost:7880", "tok");
+        long asyncId = lastConnectAsyncId();
+        CompletableFuture<String> sidFuture = room.sid();
+
+        AtomicBoolean hookCancelled = new AtomicBoolean();
+        fake.requestHook = request -> {
+            if (request.getMessageCase() == FfiRequest.MessageCase.READY_FOR_ROOM_EVENT
+                    && request.getReadyForRoomEvent().getRoomHandle() == ROOM_HANDLE_A) {
+                // Cancel mid-setup right at readiness and enqueue a RoomEvent
+                // that must be discarded instead of firing user listeners.
+                hookCancelled.set(connectFuture.cancel(true));
+                fake.emit(roomEvent(ROOM_HANDLE_A, metadataEvent("post-ready-cancelled")));
+            }
+        };
+        try {
+            fake.trackHandle(ROOM_HANDLE_A);
+            fake.trackHandle(LOCAL_PARTICIPANT_HANDLE);
+            fake.trackHandle(REMOTE_PARTICIPANT_HANDLE);
+            fake.trackHandle(REMOTE_PUBLICATION_HANDLE);
+            fake.emit(connectResultEvent(
+                    asyncId,
+                    ROOM_HANDLE_A,
+                    roomInfo("sid-mid-cancel", "mid-cancel", "", 0, 0, 1, 1, 0L, false),
+                    LOCAL_PARTICIPANT_HANDLE,
+                    List.of(new ParticipantHandles(
+                            REMOTE_PARTICIPANT_HANDLE, List.of(REMOTE_PUBLICATION_HANDLE)))));
+
+            awaitCondition("compensating disconnect sent", () -> indexOfRequest(
+                    FfiRequest.MessageCase.DISCONNECT) >= 0);
+            awaitCondition("all mid-cancel handles dropped", () -> fake.liveHandles.isEmpty());
+            CountDownLatch laneDrained = new CountDownLatch(1);
+            room.stateMachine().executeOnLane(laneDrained::countDown);
+            assertThat(laneDrained.await(5, TimeUnit.SECONDS)).isTrue();
+
+            assertThat(hookCancelled).isTrue();
+            assertThat(connectFuture).isCancelled();
+            assertThatThrownBy(() -> sidFuture.get(5, TimeUnit.SECONDS))
+                    .isInstanceOf(ExecutionException.class)
+                    .hasCauseInstanceOf(ConnectException.class);
+            assertThat(fake.requests.stream()
+                    .filter(r -> r.getMessageCase() == FfiRequest.MessageCase.READY_FOR_ROOM_EVENT))
+                    .hasSize(1);
+            assertThat(fake.requests.stream()
+                    .filter(r -> r.getMessageCase() == FfiRequest.MessageCase.DISCONNECT))
+                    .hasSize(1);
+            assertThat(room.isConnected()).isFalse();
+            assertThat(room.connectionState()).isEqualTo(ConnectionState.DISCONNECTED);
+            assertThat(connectedCount).hasValue(0);
+            assertThat(disconnectedCount).hasValue(0);
+            assertThat(observedStates).doesNotContain(ConnectionState.CONNECTED);
+            assertThat(observedMetadata).isEmpty();
+        } finally {
+            fake.requestHook = null;
+        }
+    }
+
+    @Test
+    void cancellingConnectAroundCommitNeverLeavesUnmatchedOnConnected() throws Exception {
+        for (int i = 0; i < 30; i++) {
+            Room candidate = new Room(runtime);
+            AtomicInteger connectedCount = new AtomicInteger();
+            AtomicInteger disconnectedCount = new AtomicInteger();
+            AtomicBoolean cancelSucceededAfterConnected = new AtomicBoolean();
+            CountDownLatch connectedLatch = new CountDownLatch(1);
+            CountDownLatch disconnectedLatch = new CountDownLatch(1);
+            AtomicReference<CompletableFuture<Void>> futureRef = new AtomicReference<>();
+            candidate.addListener(new RoomListener() {
+                @Override
+                public void onConnectionStateChanged(Room r, ConnectionState state) {
+                    if (state == ConnectionState.CONNECTED) {
+                        CompletableFuture<Void> current = futureRef.get();
+                        if (current != null && current.cancel(true)) {
+                            cancelSucceededAfterConnected.set(true);
+                        }
+                    }
+                }
+
+                @Override
+                public void onConnected(Room r) {
+                    connectedCount.incrementAndGet();
+                    connectedLatch.countDown();
+                }
+
+                @Override
+                public void onDisconnected(Room r, DisconnectReason reason) {
+                    disconnectedCount.incrementAndGet();
+                    disconnectedLatch.countDown();
+                }
+            });
+
+            long roomHandle = nextAuxHandle();
+            long localHandle = nextAuxHandle();
+            CountDownLatch readySeen = new CountDownLatch(1);
+            CompletableFuture<Void> connectFuture =
+                    candidate.connect("ws://localhost:7880", "tok-" + i);
+            futureRef.set(connectFuture);
+            long asyncId = lastConnectAsyncId();
+
+            fake.requestHook = request -> {
+                if (request.getMessageCase() == FfiRequest.MessageCase.READY_FOR_ROOM_EVENT
+                        && request.getReadyForRoomEvent().getRoomHandle() == roomHandle) {
+                    readySeen.countDown();
+                }
+            };
+            CompletableFuture<Boolean> racer = CompletableFuture.supplyAsync(() -> {
+                try {
+                    if (!readySeen.await(5, TimeUnit.SECONDS)) {
+                        return false;
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+                return connectFuture.cancel(true);
+            });
+            try {
+                fake.emit(connectResultEvent(
+                        asyncId,
+                        roomHandle,
+                        roomInfo("sid-race-" + i, "race-" + i, "", 0, 0, 1, 0, 0L, false),
+                        localHandle,
+                        List.of()));
+
+                boolean cancelWon = racer.get(5, TimeUnit.SECONDS);
+                CountDownLatch laneDrained = new CountDownLatch(1);
+                candidate.stateMachine().executeOnLane(laneDrained::countDown);
+                assertThat(laneDrained.await(5, TimeUnit.SECONDS)).isTrue();
+                if (cancelWon) {
+                    assertThat(connectFuture).isCancelled();
+                    assertThat(candidate.isConnected()).isFalse();
+                    assertThat(connectedCount).hasValue(0);
+                    assertThat(disconnectedCount).hasValue(0);
+                    assertThat(cancelSucceededAfterConnected).isFalse();
+                    awaitCondition("cancelled race handles dropped", () ->
+                            !fake.liveHandles.contains(roomHandle)
+                                    && !fake.liveHandles.contains(localHandle));
+                } else {
+                    connectFuture.get(5, TimeUnit.SECONDS);
+                    assertThat(connectedLatch.await(5, TimeUnit.SECONDS)).isTrue();
+                    assertThat(cancelSucceededAfterConnected).isFalse();
+                    assertThat(connectedCount).hasValue(1);
+                    assertThat(candidate.isConnected()).isTrue();
+                    candidate.close();
+                    assertThat(disconnectedLatch.await(5, TimeUnit.SECONDS)).isTrue();
+                    assertThat(disconnectedCount).hasValue(1);
+                    awaitCondition("committed race handles dropped after close", () ->
+                            !fake.liveHandles.contains(roomHandle)
+                                    && !fake.liveHandles.contains(localHandle));
+                }
+            } finally {
+                fake.requestHook = null;
+                candidate.close();
+            }
+        }
     }
 
     // ------------------------------------------------------------------
