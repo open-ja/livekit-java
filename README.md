@@ -1,13 +1,17 @@
 <!-- @author kongweiguang -->
 
-# livekit-java
+<p align="center">
+  <img src="./assets/readme/hero.svg" width="100%" alt="livekit-java — In-process Java 21 WebRTC SDK on official Rust livekit-ffi v0.20.0 via JNA">
+</p>
 
-[![OpenJa](https://img.shields.io/badge/Community-OpenJa-06D6E8.svg)](https://github.com/open-ja)
-[![CI](https://github.com/open-ja/livekit-java/actions/workflows/ci.yml/badge.svg)](https://github.com/open-ja/livekit-java/actions/workflows/ci.yml)
-[![Maven Central](https://img.shields.io/maven-central/v/io.github.kongweiguang/livekit-rtc.svg?label=Maven%20Central)](https://central.sonatype.com/artifact/io.github.kongweiguang/livekit-rtc)
-[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
-[![JDK](https://img.shields.io/badge/JDK-21%2B-blue.svg)](#requirements)
-[![livekit-ffi](https://img.shields.io/badge/livekit--ffi-v0.20.0-blue.svg)](https://github.com/livekit/rust-sdks/releases/tag/livekit-ffi%2Fv0.20.0)
+<p align="center">
+  <a href="https://github.com/open-ja"><img src="https://img.shields.io/badge/Community-OpenJa-06D6E8.svg" alt="OpenJa"></a>
+  <a href="https://github.com/open-ja/livekit-java/actions/workflows/ci.yml"><img src="https://github.com/open-ja/livekit-java/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://central.sonatype.com/artifact/io.github.kongweiguang/livekit-rtc"><img src="https://img.shields.io/maven-central/v/io.github.kongweiguang/livekit-rtc.svg?label=Maven%20Central" alt="Maven Central"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License"></a>
+  <a href="#requirements"><img src="https://img.shields.io/badge/JDK-21%2B-blue.svg" alt="JDK 21+"></a>
+  <a href="https://github.com/livekit/rust-sdks/releases/tag/livekit-ffi%2Fv0.20.0"><img src="https://img.shields.io/badge/livekit--ffi-v0.20.0-blue.svg" alt="livekit-ffi v0.20.0"></a>
+</p>
 
 **Build LiveKit voice agents, realtime media pipelines, and interactive bots directly in Java.**
 
@@ -184,7 +188,7 @@ Remote mic → AudioStream → SpeechTurnDetector → TurnProcessor (echo defaul
 | **Room, Participants & Tracks** | `Room` public connection states (`DISCONNECTED`, `CONNECTED`, `RECONNECTING`, `UNKNOWN`), `LocalParticipant` / `RemoteParticipant`, track publications and subscriptions, metadata/name updates and lifecycle listeners. |
 | **Realtime Audio** | 48 kHz PCM capture/playout with `AudioSource` and `AudioStream`, `LocalAudioTrack` / `RemoteAudioTrack`, `AudioFrame` WAV export, `AudioResampler`, `AudioMixer`, `AudioFilter`, `FrameProcessor` and native APM. |
 | **Realtime Video** | RGBA/BGRA/I420 `VideoFrame` capture with `VideoSource`, `LocalVideoTrack` / `RemoteVideoTrack`, `VideoStream`, `EncodedVideoSource`, pixel-layout conversion, `AVSynchronizer`, and adaptive/fixed FlexFEC controls (`RoomOptions.flexFec`, `TrackPublishOptions.fec`, `setFecProtection`). |
-| **Data Packets & Data Streams** | Reliable/lossy `DataPacket` messaging, one-shot and incremental `TextStreamWriter` / `ByteStreamWriter`, topic handlers and file streaming. |
+| **Data Packets & Data Streams** | Reliable/lossy `DataPacket` messaging, one-shot and incremental `TextStreamWriter` / `ByteStreamWriter` with final stream trailer attributes (`closeAsync(Map)`), topic handlers and file streaming. |
 | **Bidirectional RPC** | Sync and async RPC method handlers, outgoing interceptors, `RpcError` propagation and per-call timeouts. |
 | **E2EE** | `E2EEOptions`, `KeyProvider` shared-key management, ratcheting and key export/import. |
 | **DataTrack** | `LocalDataTrack` / `RemoteDataTrack` publishing, dynacast subscriber visibility (`hasSubscribers()`), subscriptions and `DataTrackStream` frame consumption. |

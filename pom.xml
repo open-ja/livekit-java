@@ -12,7 +12,7 @@
 
   <name>livekit-java</name>
   <description>Minimal, community-maintained Java realtime SDK for LiveKit built directly on the official Rust FFI.</description>
-  <url>https://github.com/kongweiguang/livekit-java</url>
+  <url>https://github.com/open-ja/livekit-java</url>
 
   <licenses>
     <license>
@@ -34,9 +34,9 @@
   </developers>
 
   <scm>
-    <connection>scm:git:https://github.com/kongweiguang/livekit-java.git</connection>
-    <developerConnection>scm:git:ssh://git@github.com/kongweiguang/livekit-java.git</developerConnection>
-    <url>https://github.com/kongweiguang/livekit-java</url>
+    <connection>scm:git:https://github.com/open-ja/livekit-java.git</connection>
+    <developerConnection>scm:git:ssh://git@github.com/open-ja/livekit-java.git</developerConnection>
+    <url>https://github.com/open-ja/livekit-java</url>
     <tag>v0.1.3</tag>
   </scm>
 
